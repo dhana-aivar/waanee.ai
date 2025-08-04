@@ -1,0 +1,49 @@
+name: Security Scan
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  security-scan:
+    if: |
+      (startsWith(github.head_ref, 'feat/') && github.base_ref == 'development') ||
+      (github.head_ref == 'development' && github.base_ref == 'stage') ||
+      (github.head_ref == 'stage' && github.base_ref == 'main')
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Install Bandit and Checkov
+        run: |
+          pip install bandit checkov
+
+      - name: Run Bandit
+        run: bandit -r . -f json -o bandit-report.json || true
+
+      - name: Run Checkov
+        run: checkov -d . -o json > checkov-report.json || true
+
+
+      - name: Format Reports
+        run: |
+          echo "### Bandit Report" > report.md
+          cat bandit-report.json >> report.md
+
+          echo -e "\n---\n### Checkov Summary" >> report.md
+
+          jq -r '
+            .[] | select(.check_type == "terraform") | .summary |
+            "Passed Checks: \(.passed)\nFailed Checks: \(.failed)\nSkipped Checks: \(.skipped)"
+          ' checkov-report.json >> report.md
+
+
+      - name: Post Security Scan Summary to PR
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          path: report.md
