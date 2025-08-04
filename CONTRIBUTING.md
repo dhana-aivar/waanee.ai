@@ -8,14 +8,14 @@ At Aivar, we prioritize code quality, security, and collaboration. Please review
 
 **All code contributions must pass automated secret scanning before they can be committed or pushed.**
 
-We use [pre-commit](https://pre-commit.com/) with [Gitleaks](https://github.com/gitleaks/gitleaks) to prevent accidental inclusion of secrets such as API keys, passwords, or sensitive tokens.
+We use [pre-commit](https://pre-commit.com/) with [Gitleaks](https://github.com/gitleaks/gitleaks) to prevent accidental inclusion of secrets such as API keys, passwords, or sensitive tokens. We have common standard checks in place.
 
 ### Setup Instructions
 
 1. **Install pre-commit** (requires Python):
 
    ```
-   pip install pre-commit
+   brew install pre-commit
    ```
 
 2. **Install the pre-commit hook in your local repository:**
@@ -30,7 +30,7 @@ We use [pre-commit](https://pre-commit.com/) with [Gitleaks](https://github.com/
    pre-commit run --all-files
    ```
 
-> On every commit and push, Gitleaks will scan your changes for secrets. If any are found, your commit or push will be blocked until the secret is removed.
+> On every commit and push, pre-commit hook will scan your changes for secrets and other defined rules. If any descrepancies are found, your commit or push will be blocked until the issue is fixed.
 
 ---
 

@@ -1,0 +1,158 @@
+
+name: Security Scan
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  security-scan:
+    if: |
+      (startsWith(github.head_ref, 'feat/') && github.base_ref == 'develop') ||
+      (github.head_ref == 'develop' && github.base_ref == 'stage') ||
+      (github.head_ref == 'stage' && github.base_ref == 'main')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v3
+
+      - name: Install Bandit and Checkov
+        run: |
+          pip install bandit checkov
+
+      - name: Run Bandit
+        run: bandit -r . -f json -o bandit-report.json || true
+
+      - name: Run Checkov
+        run: checkov -d . -o json > checkov-report.json || true
+
+      - name: Format Reports
+        run: |
+          echo "# :shield: Security Scan Report" > report.md
+          echo "" >> report.md
+
+          # Summary of failed check types (Checkov)
+          echo "## :x: Failed Check Types (Summary)" >> report.md
+          echo "" >> report.md
+          if [ -f checkov-report.json ]; then
+            jq -r '
+              .[] | select(.results.failed_checks != null) | .results.failed_checks[]? |
+              "- " + .check_id + ": " + .check_name
+            ' checkov-report.json | sort -u >> report.md
+          else
+            echo ":warning: Checkov report not found." >> report.md
+          fi
+          echo "" >> report.md
+
+          # Summary of skipped check types (Checkov)
+          echo "## :warning: Skipped Check Types (Summary)" >> report.md
+          echo "" >> report.md
+          if [ -f checkov-report.json ]; then
+            jq -r '
+              .[] | select(.results.skipped_checks != null) | .results.skipped_checks[]? |
+              "- " + .check_id + ": " + .check_name
+            ' checkov-report.json | sort -u >> report.md
+          else
+            echo ":warning: Checkov report not found." >> report.md
+          fi
+          echo "" >> report.md
+
+          # Bandit results with GitHub links!
+          echo "## :snake: Python Security Analysis (Bandit)" >> report.md
+          echo "" >> report.md
+
+          export REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
+          export BRANCH="${GITHUB_HEAD_REF:-$(git rev-parse --abbrev-ref HEAD)}"
+
+          if [ -f bandit-report.json ]; then
+            ISSUE_COUNT=$(jq '.results | length' bandit-report.json 2>/dev/null || echo "0")
+            if [ "$ISSUE_COUNT" -gt 0 ]; then
+              echo "**Found $ISSUE_COUNT security issue(s):**" >> report.md
+              echo "" >> report.md
+              jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
+                .results[] |
+                  "### Issue: " + .issue_text + "\n" +
+                  "- **Location:** [`" + .filename + ":" + (.line_number|tostring) + "`]" +
+                  "(" + $repo_url + "/blob/" + $branch + "/" + .filename + "#L" + (.line_number|tostring) + ")\n" +
+                  "- **Severity:** " + .issue_severity + "\n" +
+                  "- **Confidence:** " + .issue_confidence + "\n" +
+                  "- **CWE:** [" + (.issue_cwe.id | tostring) + "](" + .issue_cwe.link + ")\n" +
+                  "---\n"
+              ' bandit-report.json >> report.md
+            else
+              echo ":white_check_mark: **No security issues found!**" >> report.md
+            fi
+          else
+            echo ":warning: **Bandit report not generated**" >> report.md
+          fi
+          echo "" >> report.md
+
+          # Aggregated Checkov summary
+          echo "## :cloud: Checkov Report (Infrastructure as Code)" >> report.md
+          echo "" >> report.md
+          if [ -f checkov-report.json ]; then
+            PASSED=$(jq '[.[].results.passed_checks[]?] | length' checkov-report.json)
+            FAILED=$(jq '[.[].results.failed_checks[]?] | length' checkov-report.json)
+            SKIPPED=$(jq '[.[].results.skipped_checks[]?] | length' checkov-report.json)
+            echo "✅ Passed Checks: $PASSED" >> report.md
+            echo "❌ Failed Checks: $FAILED" >> report.md
+            echo "⚠️ Skipped Checks: $SKIPPED" >> report.md
+            if [ "$FAILED" -eq 0 ]; then
+              echo "✅ No failed infrastructure checks!" >> report.md
+            fi
+          else
+            echo ":warning: **Checkov report not generated**" >> report.md
+          fi
+          echo "" >> report.md
+
+          # Checkov failed/skipped details WITH GitHub file links:
+          if [ -f checkov-report.json ]; then
+            FAILED_CHECKS_COUNT=$(jq '[.[].results.failed_checks[]?] | length' checkov-report.json 2>/dev/null)
+            if [ "$FAILED_CHECKS_COUNT" -gt 0 ]; then
+              echo "### :x: Failed Checks (Details):" >> report.md
+              jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
+                .[] | select(.results.failed_checks != null) | .results.failed_checks[]? |
+                  "- **" + .check_id + ":** " + .check_name + "\n" +
+                  "  - **Location:** [`" + .file_path + ":" + (.file_line_range[0] | tostring) + "`]" +
+                  "(" + $repo_url + "/blob/" + $branch + "/" + .file_path + "#L" + (.file_line_range[0] | tostring) + ")\n" +
+                  "  - Severity: " + (.severity // "N/A") + "\n" +
+                  "  - Description: " + (.evaluations | tostring) + "\n"
+              ' checkov-report.json >> report.md
+            fi
+
+            SKIPPED_CHECKS_COUNT=$(jq '[.[].results.skipped_checks[]?] | length' checkov-report.json 2>/dev/null)
+            if [ "$SKIPPED_CHECKS_COUNT" -gt 0 ]; then
+              echo "### :warning: Skipped Checks (Details):" >> report.md
+              jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
+                .[] | select(.results.skipped_checks != null) | .results.skipped_checks[]? |
+                  "- **" + .check_id + ":** " + .check_name + "\n" +
+                  "  - **Location:** [`" + .file_path + ":" + (.file_line_range[0] | tostring) + "`]" +
+                  "(" + $repo_url + "/blob/" + $branch + "/" + .file_path + "#L" + (.file_line_range[0] | tostring) + ")\n" +
+                  "  - Reason: " + (.suppress_comment // "No reason provided") + "\n"
+              ' checkov-report.json >> report.md
+            fi
+          fi
+
+          echo "" >> report.md
+          echo "---" >> report.md
+          echo "*This report was generated automatically by the Security Scan Pipeline*" >> report.md
+
+      - name: Upload Reports as Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-reports
+          path: |
+            bandit-report.json
+            checkov-report.json
+            report.md
+          retention-days: 30
+
+      - name: Post Security Scan Summary to PR
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          path: report.md
