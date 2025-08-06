@@ -13,7 +13,7 @@ permissions:
 jobs:
   security-scan:
     if: |
-      (startsWith(github.head_ref, 'feat/') && github.base_ref == 'develop') ||
+      (startsWith(github.head_ref, 'feature/') && github.base_ref == 'develop') ||
       (github.head_ref == 'develop' && github.base_ref == 'stage') ||
       (github.head_ref == 'stage' && github.base_ref == 'main')
     runs-on: ubuntu-latest
