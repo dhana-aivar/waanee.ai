@@ -22,8 +22,7 @@ jobs:
         uses: actions/checkout@v3
 
       - name: Install Bandit and Checkov
-        run: |
-          pip install bandit checkov
+        run: pip install bandit checkov
 
       - name: Run Bandit
         run: bandit -r . -f json -o bandit-report.json || true
@@ -36,8 +35,11 @@ jobs:
           echo "# :shield: Security Scan Report" > report.md
           echo "" >> report.md
 
-          # Summary of failed check types (Checkov)
-          echo "## :x: Failed Check Types (Summary)" >> report.md
+          export REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
+          export BRANCH="${GITHUB_HEAD_REF:-$(git rev-parse --abbrev-ref HEAD)}"
+
+          # Failed Checkov Check Types (Summary)
+          echo "## :x: Failed Checkov Check Types (Summary)" >> report.md
           echo "" >> report.md
           if [ -f checkov-report.json ]; then
             jq -r '
@@ -49,8 +51,8 @@ jobs:
           fi
           echo "" >> report.md
 
-          # Summary of skipped check types (Checkov)
-          echo "## :warning: Skipped Check Types (Summary)" >> report.md
+          # Skipped Checkov Check Types (Summary)
+          echo "## :warning: Skipped Checkov Check Types (Summary)" >> report.md
           echo "" >> report.md
           if [ -f checkov-report.json ]; then
             jq -r '
@@ -62,55 +64,40 @@ jobs:
           fi
           echo "" >> report.md
 
-          # Bandit results with GitHub links!
-          echo "## :snake: Python Security Analysis (Bandit)" >> report.md
+          # Bandit Failed Python Security Analysis (Summary)
+          echo "## :x: Failed Bandit Python Security Analysis (Summary)" >> report.md
           echo "" >> report.md
-
-          export REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
-          export BRANCH="${GITHUB_HEAD_REF:-$(git rev-parse --abbrev-ref HEAD)}"
-
           if [ -f bandit-report.json ]; then
             ISSUE_COUNT=$(jq '.results | length' bandit-report.json 2>/dev/null || echo "0")
             if [ "$ISSUE_COUNT" -gt 0 ]; then
-              echo "**Found $ISSUE_COUNT security issue(s):**" >> report.md
-              echo "" >> report.md
               jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
                 .results[] |
-                  "### Issue: " + .issue_text + "\n" +
-                  "- **Location:** [`" + .filename + ":" + (.line_number|tostring) + "`]" +
-                  "(" + $repo_url + "/blob/" + $branch + "/" + .filename + "#L" + (.line_number|tostring) + ")\n" +
-                  "- **Severity:** " + .issue_severity + "\n" +
-                  "- **Confidence:** " + .issue_confidence + "\n" +
-                  "- **CWE:** [" + (.issue_cwe.id | tostring) + "](" + .issue_cwe.link + ")\n" +
-                  "---\n"
+                  "- " + .issue_text + " (`" + .filename + ":" + (.line_number|tostring) + "` [🔗](" + $repo_url + "/blob/" + $branch + "/" + (.filename|ltrimstr("/")) + "#L" + (.line_number|tostring) + "))"
               ' bandit-report.json >> report.md
             else
-              echo ":white_check_mark: **No security issues found!**" >> report.md
+              echo ":white_check_mark: No Bandit security issues found!" >> report.md
             fi
           else
-            echo ":warning: **Bandit report not generated**" >> report.md
+            echo ":warning: Bandit report not generated." >> report.md
           fi
           echo "" >> report.md
 
-          # Aggregated Checkov summary
-          echo "## :cloud: Checkov Report (Infrastructure as Code)" >> report.md
+          # Overall summary
+          echo "## :bar_chart: Scan Summary" >> report.md
           echo "" >> report.md
-          if [ -f checkov-report.json ]; then
-            PASSED=$(jq '[.[].results.passed_checks[]?] | length' checkov-report.json)
-            FAILED=$(jq '[.[].results.failed_checks[]?] | length' checkov-report.json)
-            SKIPPED=$(jq '[.[].results.skipped_checks[]?] | length' checkov-report.json)
-            echo "✅ Passed Checks: $PASSED" >> report.md
-            echo "❌ Failed Checks: $FAILED" >> report.md
-            echo "⚠️ Skipped Checks: $SKIPPED" >> report.md
-            if [ "$FAILED" -eq 0 ]; then
-              echo "✅ No failed infrastructure checks!" >> report.md
-            fi
-          else
-            echo ":warning: **Checkov report not generated**" >> report.md
-          fi
+          CHECKOV_PASSED=$(jq '[.[].results.passed_checks[]?] | length' checkov-report.json 2>/dev/null || echo "0")
+          CHECKOV_FAILED=$(jq '[.[].results.failed_checks[]?] | length' checkov-report.json 2>/dev/null || echo "0")
+          CHECKOV_SKIPPED=$(jq '[.[].results.skipped_checks[]?] | length' checkov-report.json 2>/dev/null || echo "0")
+          BANDIT_FAILED=$(jq '.results | length' bandit-report.json 2>/dev/null || echo "0")
+          echo "✅ Checkov Passed: $CHECKOV_PASSED" >> report.md
+          echo "❌ Checkov Failed: $CHECKOV_FAILED" >> report.md
+          echo "⚠️ Checkov Skipped: $CHECKOV_SKIPPED" >> report.md
+          echo "❌ Bandit Failed: $BANDIT_FAILED" >> report.md
           echo "" >> report.md
 
-          # Checkov failed/skipped details WITH GitHub file links:
+          # ---- Detailed Checkov Report ----
+          echo "## :cloud: Checkov Detailed Report" >> report.md
+          echo "" >> report.md
           if [ -f checkov-report.json ]; then
             FAILED_CHECKS_COUNT=$(jq '[.[].results.failed_checks[]?] | length' checkov-report.json 2>/dev/null)
             if [ "$FAILED_CHECKS_COUNT" -gt 0 ]; then
@@ -119,12 +106,11 @@ jobs:
                 .[] | select(.results.failed_checks != null) | .results.failed_checks[]? |
                   "- **" + .check_id + ":** " + .check_name + "\n" +
                   "  - **Location:** [`" + .file_path + ":" + (.file_line_range[0] | tostring) + "`]" +
-                  "(" + $repo_url + "/blob/" + $branch + "/" + .file_path + "#L" + (.file_line_range[0] | tostring) + ")\n" +
+                  "(" + $repo_url + "/blob/" + $branch + "/" + (.file_path|ltrimstr("/")) + "#L" + (.file_line_range[0] | tostring) + ")\n" +
                   "  - Severity: " + (.severity // "N/A") + "\n" +
                   "  - Description: " + (.evaluations | tostring) + "\n"
               ' checkov-report.json >> report.md
             fi
-
             SKIPPED_CHECKS_COUNT=$(jq '[.[].results.skipped_checks[]?] | length' checkov-report.json 2>/dev/null)
             if [ "$SKIPPED_CHECKS_COUNT" -gt 0 ]; then
               echo "### :warning: Skipped Checks (Details):" >> report.md
@@ -132,10 +118,36 @@ jobs:
                 .[] | select(.results.skipped_checks != null) | .results.skipped_checks[]? |
                   "- **" + .check_id + ":** " + .check_name + "\n" +
                   "  - **Location:** [`" + .file_path + ":" + (.file_line_range[0] | tostring) + "`]" +
-                  "(" + $repo_url + "/blob/" + $branch + "/" + .file_path + "#L" + (.file_line_range[0] | tostring) + ")\n" +
+                  "(" + $repo_url + "/blob/" + $branch + "/" + (.file_path|ltrimstr("/")) + "#L" + (.file_line_range[0] | tostring) + ")\n" +
                   "  - Reason: " + (.suppress_comment // "No reason provided") + "\n"
               ' checkov-report.json >> report.md
             fi
+          else
+            echo ":warning: Checkov report not generated." >> report.md
+          fi
+          echo "" >> report.md
+
+          # ---- Detailed Bandit Report ----
+          echo "## :snake: Bandit Detailed Report" >> report.md
+          echo "" >> report.md
+          if [ -f bandit-report.json ]; then
+            ISSUE_COUNT=$(jq '.results | length' bandit-report.json 2>/dev/null || echo "0")
+            if [ "$ISSUE_COUNT" -gt 0 ]; then
+              jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
+                .results[] |
+                  "### Issue: " + .issue_text + "\n" +
+                  "- **Location:** [`" + .filename + ":" + (.line_number|tostring) + "`]" +
+                  "(" + $repo_url + "/blob/" + $branch + "/" + (.filename|ltrimstr("/")) + "#L" + (.line_number|tostring) + ")\n" +
+                  "- **Severity:** " + .issue_severity + "\n" +
+                  "- **Confidence:** " + .issue_confidence + "\n" +
+                  "- **CWE:** [" + (.issue_cwe.id | tostring) + "](" + .issue_cwe.link + ")\n" +
+                  "---\n"
+              ' bandit-report.json >> report.md
+            else
+              echo ":white_check_mark: **No Bandit security issues found!**" >> report.md
+            fi
+          else
+            echo ":warning: **Bandit report not generated.**" >> report.md
           fi
 
           echo "" >> report.md
