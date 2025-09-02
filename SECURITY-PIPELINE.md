@@ -1,297 +1,271 @@
-name: Security Scan
+# Aivar Security Scan Pipeline Template
 
-on:
-  pull_request:
-    types: [opened, synchronize, reopened]
+## Overview
 
-permissions:
-  contents: read
-  pull-requests: write
-  id-token: write
+Our **Aivar organization** implements a comprehensive **security scanning CI/CD pipeline** using GitHub Actions. The pipeline automatically scans **`.tf`**, **`.tfvars`**, and **`.py`** files on every Pull Request, ensuring code quality and security compliance before merging.
 
-jobs:
-  security-scan:
-    if: |
-      (startsWith(github.head_ref, 'feature/') && github.base_ref == 'develop') ||
-      (github.head_ref == 'develop' && github.base_ref == 'main')
-      
-    runs-on: ubuntu-latest
+### Technologies Used
+- **Security Scanning**: 
+  - **Bandit** - Python code security analysis
+  - **Checkov** - Terraform/Infrastructure security scanning
+- **CI/CD**: GitHub Actions with automated security validation
+- **Cloud Platform**: AWS 
 
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v3
+## Project Structure
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::302263040839:role/Githubactions
-          aws-region: ap-south-1
+**⚠️ MANDATORY**: All files must be organized in the correct folders:
 
-      - name: Install Bandit and Checkov
-        run: |
-          pip install bandit checkov
+- **Application files** (Python, JavaScript, etc.) → **`app/`** folder
+- **Terraform files** (`.tf`, `.tfvars`) → **`Terraform/`** folder
 
-      - name: Set environment for plan
-        id: set_env
-        run: |
-          if [[ "${{ github.head_ref }}" == feature/* && "${{ github.base_ref }}" == "develop" ]]; then
-              echo "TFVARS=dev.tfvars" >> $GITHUB_ENV
-          elif [[ "${{ github.head_ref }}" == "develop" && "${{ github.base_ref }}" == "main" ]]; then
-              echo "TFVARS=prod.tfvars" >> $GITHUB_ENV
-          else
-              echo "TFVARS=dev.tfvars" >> $GITHUB_ENV # Default fallback
-          fi
+This organization is required for the security scanning pipeline to function correctly.
 
-      - name: Set up Terraform
-        uses: hashicorp/setup-terraform@v3
+```
+repo-root/
+├── .github/
+│   └── workflows/
+│       └── security-scan.yml          # Main security scanning CI/CD pipeline
+├── app/                               # Application source code
+│   ├── src/                           # Source code files
+│   ├── requirements.txt               # Python dependencies
+│   └── main.py                        # Main application file
+├── Terraform/                         # Infrastructure-as-Code (IaC) files
+│   ├── environments/                  # Environment-specific configurations
+│   │   ├── dev.tfvars                 # Development environment variables
+│   │   └── prod.tfvars                # Production environment variables
+│   ├── modules/                       # Reusable Terraform modules
+│   │   └── ec2/                       # EC2 instance module
+│   ├── main.tf                        # Root Terraform configuration
+│   ├── variables.tf                   # Terraform variables
+│   ├── output.tf                      # Terraform outputs
+│   └── vulnerable.py                  # Example file for security testing
+├── README.md                          # This documentation
+└── .gitignore                         # Git ignore rules
+```
 
-      - name: Terraform Init
-        run: terraform init
-        working-directory: Terraform
+### Folder Structure Explanation
 
-      - name: Terraform Plan
-        run: terraform plan -var-file=./environments/${TFVARS} -out=tfplan.binary
-        working-directory: Terraform
+#### `.github/workflows/`
+- **`security-scan.yml`**: Contains the GitHub Actions workflow that runs security scans
+- **Trigger**: Automatically runs on Pull Requests (opened, synchronized, reopened)
+- **Purpose**: Ensures code security before merging
 
-      - name: Convert Plan to JSON
-        run: terraform show -json tfplan.binary > tfplan.json
-        working-directory: Terraform
+#### `app/` Directory
+- **Purpose**: Contains all application source code
+- **Contents**: Python files, JavaScript files, configuration files, etc.
+- **Security Scanning**: All `.py` files in this directory are scanned by Bandit for security vulnerabilities
+- **Structure**: Organize your application code with subdirectories like `src/`, `config/`, etc.
 
-      - name: Run Bandit
-        run: bandit -r . -f json -o bandit-report.json || true
+#### `Terraform/` Directory
+- **Purpose**: Contains all Infrastructure-as-Code (IaC) files
+- **Contents**: 
+  - **`main.tf`**: Root Terraform configuration
+  - **`variables.tf`**: Input variables
+  - **`output.tf`**: Output values
+  - **`environments/`**: Environment-specific variable files (`dev.tfvars`, `prod.tfvars`)
+  - **`modules/`**: Reusable Terraform modules (e.g., `ec2/`)
+- **Security Scanning**: All `.tf` and `.tfvars` files are scanned by Checkov for infrastructure security issues
 
-      - name: Run Checkov (scan plan, not .tf)
-        run: checkov -f tfplan.json --repo-root-for-plan-enrichment . -o json > checkov-report.json || true
-        working-directory: Terraform
+> **⚠️ Important**: This is the **standard Aivar repository folder structure** that all contributors must follow. Deviating from this structure will break the CI/CD pipeline and security scanning.
 
-      - name: Post PR comments for infra failures
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          COMMIT_ID: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ -f Terraform/checkov-report.json ] && jq -e '.results.failed_checks | length > 0' Terraform/checkov-report.json > /dev/null; then
-            jq -c '.results.failed_checks[]' Terraform/checkov-report.json | while read -r issue; do
-              PATH_TO_FILE=$(echo "$issue" | jq -r '.file_path')
-              LINE=$(echo "$issue" | jq -r '.file_line_range[0]')
-              BODY=$(echo "$issue" | jq -r '.check_id + ": " + .check_name')
-              if [[ -n "$PATH_TO_FILE" && -n "$LINE" && -n "$BODY" ]]; then
-                DISPLAY_PATH="Terraform/${PATH_TO_FILE}"
-                echo "Posting comment for: $BODY at $DISPLAY_PATH:$LINE"
-                curl -L -X POST \
-                  -H "Accept: application/vnd.github+json" \
-                  -H "Authorization: Bearer $GITHUB_TOKEN" \
-                  -H "X-GitHub-Api-Version: 2022-11-28" \
-                  "https://api.github.com/repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" \
-                  -d "{
-                    \"body\": \"$BODY\",
-                    \"commit_id\": \"$COMMIT_ID\",
-                    \"path\": \"$DISPLAY_PATH\",
-                    \"line\": $LINE
-                  }"
-                echo "------ DEBUGGING PR COMMENT PAYLOAD ------"
-                echo "API URL: https://api.github.com/repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments"
-                echo "BODY: $BODY"
-                echo "COMMIT_ID: $COMMIT_ID"
-                echo "PATH: $DISPLAY_PATH"
-                echo "LINE: $LINE"
-                echo "-----------------------------------------"
-              else
-                echo "Skipping comment due to missing data: Path=$PATH_TO_FILE, Line=$LINE, Body=$BODY"
-              fi
-            done
-          else
-            echo "No failed Checkov checks found or report file is missing."
-          fi
-          echo "------ DEBUGGING PR COMMENT PAYLOAD ------"
-          echo "API URL: https://api.github.com/repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
-          echo "BODY: $BODY"
-          echo "COMMIT_ID: $COMMIT_ID"
-          echo "PATH: $DISPLAY_PATH"
-          echo "LINE: $LINE"
-          echo "-----------------------------------------"
+## Implementation Steps
 
-      - name: Post PR comments for Bandit failures
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          COMMIT_ID: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ -f bandit-report.json ] && jq -e '.results | length > 0' bandit-report.json > /dev/null; then
-            jq -c '.results[]' bandit-report.json | while read -r issue; do
-              PATH_TO_FILE=$(echo "$issue" | jq -r '.filename')
-              LINE=$(echo "$issue" | jq -r '.line_number')
-              ISSUE_TEXT=$(echo "$issue" | jq -r '.issue_text')
-              SEVERITY=$(echo "$issue" | jq -r '.issue_severity')
-              CONFIDENCE=$(echo "$issue" | jq -r '.issue_confidence')
-              BODY="Bandit: $ISSUE_TEXT (Severity: $SEVERITY, Confidence: $CONFIDENCE)"
-              if [[ -n "$PATH_TO_FILE" && -n "$LINE" && -n "$BODY" ]]; then
-                DISPLAY_PATH="${PATH_TO_FILE#./}" # remove leading ./ if present
-                echo "Posting Bandit comment for: $BODY at $DISPLAY_PATH:$LINE"
-                curl -L -X POST \
-                  -H "Accept: application/vnd.github+json" \
-                  -H "Authorization: Bearer $GITHUB_TOKEN" \
-                  -H "X-GitHub-Api-Version: 2022-11-28" \
-                  "https://api.github.com/repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" \
-                  -d "{
-                    \"body\": \"$BODY\",
-                    \"commit_id\": \"$COMMIT_ID\",
-                    \"path\": \"$DISPLAY_PATH\",
-                    \"line\": $LINE
-                  }"
-                echo "------ DEBUGGING BANDIT COMMENT PAYLOAD ------"
-                echo "PATH: $DISPLAY_PATH"
-                echo "LINE: $LINE"
-                echo "BODY: $BODY"
-                echo "----------------------------------------------"
-              else
-                echo "Skipping Bandit issue due to missing data: Path=$PATH_TO_FILE, Line=$LINE, Body=$BODY"
-              fi
-            done
-          else
-            echo "No Bandit issues found or bandit-report.json missing."
-          fi
+#### 1. Repository Setup
+1. **Create Repository from Aivar Template**:
+   - Go to GitHub and create a new repository using **'Aivar Template'**
+   - Name your repository and create it
 
-      - name: Format Reports
-        run: |
-            echo "# :shield: Security Scan Report" > report.md
-            echo "" >> report.md
+2. **Clone the Repository Locally**:
+```bash
+# Clone the repository
+git clone <repository-url>
+cd <repository-name>
+```
 
-            CHECKOV_JSON="Terraform/checkov-report.json"
+#### 2. Branch Creation Order (MANDATORY)
+**⚠️ CRITICAL**: The following branch creation order must be followed exactly:
 
-            CHECKOV_PASSED=$(jq '.summary.passed' "$CHECKOV_JSON" 2>/dev/null || echo "0")
-            CHECKOV_FAILED=$(jq '.summary.failed' "$CHECKOV_JSON" 2>/dev/null || echo "0")
-            CHECKOV_SKIPPED=$(jq '.summary.skipped' "$CHECKOV_JSON" 2>/dev/null || echo "0")
-            BANDIT_FAILED=$(jq '.results | length' bandit-report.json 2>/dev/null || echo "0")
+1. **Main Branch** (created automatically when repository is created from template)
+2. **Develop Branch** (create from main)
+3. **Feature Branches** (create from develop)
 
-            {
-                echo "1️⃣ **Checkov Report**"
-                echo "   - 🟢 **PASSED Checks:** $CHECKOV_PASSED"
-                echo "   - 🔴 **FAILED Checks:** $CHECKOV_FAILED"
-                echo "   - ⚠️  **SKIPPED Checks:** $CHECKOV_SKIPPED"
-                echo ""
-                echo "2️⃣ **Bandit Report**"
-                echo "   - 🔴 **FAILED Checks:** $BANDIT_FAILED"
-                echo ""
-                if [ "$CHECKOV_FAILED" -eq 0 ] && [ "$BANDIT_FAILED" -eq 0 ]; then
-                echo ":white_check_mark: Everything looks secure. Great job! 🔐"
-                else
-                echo "*⚡️ Every 🔴 is a risk bomb. Defuse before you MERGE!*"
-                fi
-                echo ""
-                echo "---"
-                echo ""
-            } >> report.md
+```bash
+# Step 1: Ensure you're on main branch
+git checkout main
 
-            export REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
-            export BRANCH="${GITHUB_HEAD_REF:-$(git rev-parse --abbrev-ref HEAD)}"
+# Step 2: Create develop branch from main
+git checkout -b develop
+git push origin develop
 
-            echo "## :cloud: Checkov Detailed Report" >> report.md
-            echo "" >> report.md
-            if [ -f "$CHECKOV_JSON" ]; then
-                FAILED=$(jq '.results.failed_checks | length' "$CHECKOV_JSON" 2>/dev/null || echo "0")
-                if [ "$FAILED" -gt 0 ]; then
-                jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
-                    .results.failed_checks[]? |
-                    "- **" + (.check_id // "N/A") + ":** " + (.check_name // "N/A") + "\n" +
-                    (
-                        if (.file_path // "") != "" and
-                        ((.file_line_range | type) == "array" and (.file_line_range | length) > 0)
-                        then
-                        "  - **Location:** [`" + (.file_path | ltrimstr("/")) + ":" + ((.file_line_range[0]|tostring) // "?") + "`]" +
-                        "(" + $repo_url + "/blob/" + $branch + "/Terraform/" + ((.file_path | ltrimstr("/") | ltrimstr("Terraform/"))) + "#L" + ((.file_line_range[0]|tostring) // "") + ")\n"
-                        elif .resource_address then
-                        "  - **Resource:** `" + .resource_address + "`\n"
-                        else "" end
-                    ) +
-                    "  - **Severity:** " + ((.severity // "N/A")) + "\n" +
-                    "  - **Guideline:** " + ((.guideline // "N/A")) + "\n" +
-                    "  - **Description:** " + ((.description // .check_name // "No description provided.")) + "\n"
-                ' "$CHECKOV_JSON" >> report.md
-                else
-                echo ":white_check_mark: **No failed infrastructure checks found!**" >> report.md
-                fi
-            else
-                echo ":warning: Checkov report not generated." >> report.md
-            fi
+# Step 3: Create feature branch from develop
+git checkout develop
+git checkout -b feature/your-feature-name
+```
 
-            echo "" >> report.md
-            echo "---" >> report.md
-            echo "" >> report.md
+#### 3. Follow Folder Structure
+- Place application code in the `app/` directory
+- Place Terraform code in the `Terraform/` directory
+- Use environment-specific `.tfvars` files
+- Follow module structure for reusable components
 
-            echo "## :snake: Bandit Detailed Report" >> report.md
-            echo "" >> report.md
-            if [ -f bandit-report.json ]; then
-                COUNT=$(jq '.results | length' bandit-report.json 2>/dev/null || echo "0")
-                if [ "$COUNT" -gt 0 ]; then
-                jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
-                    .results[] |
-                    "### Issue: " + (.issue_text // "N/A") + "\n" +
-                    "- **Location:** [`" + (.filename // "unknown") + ":" + ((.line_number | tostring) // "?") + "`]" +
-                    "(" + $repo_url + "/blob/" + $branch + "/" + (.filename | ltrimstr("/")) + "#L" + (.line_number|tostring) + ")\n" +
-                    "- **Severity:** " + (.issue_severity // "N/A") + "\n" +
-                    "- **Confidence:** " + (.issue_confidence // "N/A") + "\n" +
-                    "- **CWE:** [" + ((.issue_cwe.id | tostring) // "N/A") + "](" + (.issue_cwe.link // "#") + ")\n" +
-                    "---\n"
-                ' bandit-report.json >> report.md
-                else
-                echo ":white_check_mark: **No Bandit issues found!**" >> report.md
-                fi
-            else
-                echo ":warning: Bandit report not generated." >> report.md
-            fi
+#### 4. Development Workflow
+```bash
+# Make your changes
+# Follow the folder structure guidelines
 
-            echo "" >> report.md
-            echo "---" >> report.md
-            echo "*This report was generated automatically by the Security Scan Pipeline*" >> report.md
+# Commit and push
+git add .
+git commit -m "feat: add new feature"
+git push origin feature/your-feature-name
+```
 
-      - name: Upload Reports to S3
-        env:
-            AWS_REGION: ap-south-1
-            REPO_NAME: ${{ github.repository }}
-            BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
-            COMMIT_ID: ${{ github.event.pull_request.head.sha }}
-        run: |
-            # Define S3 bucket (replace with your bucket name)
-            S3_BUCKET="github-pullrequest-reports"
-            
-            # Construct prefix: repo-branch/
-            PREFIX="${REPO_NAME}/${BRANCH_NAME}"
-            
-            echo "Uploading reports to s3://${S3_BUCKET}/${PREFIX}/"
-            
-            # Upload each report file
-            aws s3 cp bandit-report.json s3://${S3_BUCKET}/${PREFIX}/bandit-report.json
-            aws s3 cp Terraform/checkov-report.json s3://${S3_BUCKET}/${PREFIX}/checkov-report.json
-            aws s3 cp report.md s3://${S3_BUCKET}/${PREFIX}/report.md
+#### 5. Create Pull Request
+- **⚠️ Prerequisite**: Ensure your repository is added to the AWS OIDC trust relationship (see [AWS OIDC Configuration](#aws-oidc-configuration) section)
+- Create PR from `feature/*` to `develop`
+- Wait for security scan completion
+- Review findings and remediate issues
+- Address any PR comments
 
-      - name: Display S3 Report Location
-        env:
-            AWS_REGION: ap-south-1
-            REPO_NAME: ${{ github.repository }}
-            BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
-            COMMIT_ID: ${{ github.event.pull_request.head.sha }}
-        run: |
-            S3_BUCKET="github-pullrequest-reports"
-            PREFIX="${REPO_NAME}/${BRANCH_NAME}"
-            
-            echo "## 📁 S3 Report Location" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "**Repository:** \`${REPO_NAME}\`" >> $GITHUB_STEP_SUMMARY
-            echo "**Branch:** \`${BRANCH_NAME}\`" >> $GITHUB_STEP_SUMMARY
-            echo "**Commit:** \`${COMMIT_ID}\`" >> $GITHUB_STEP_SUMMARY
-            echo "**S3 Path:** \`s3://${S3_BUCKET}/${PREFIX}/\`" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "**Available Reports:**" >> $GITHUB_STEP_SUMMARY
-            echo "- **Bandit:** [Open in AWS Console](https://console.aws.amazon.com/s3/object/${S3_BUCKET}/${PREFIX}/bandit-report.json) | [Download (1h)](https://${S3_BUCKET}.s3.${AWS_REGION}.amazonaws.com/${PREFIX}/bandit-report.json)" >> $GITHUB_STEP_SUMMARY
-            echo "- **Checkov:** [Open in AWS Console](https://console.aws.amazon.com/s3/object/${S3_BUCKET}/${PREFIX}/checkov-report.json) | [Download (1h)](https://${S3_BUCKET}.s3.${AWS_REGION}.amazonaws.com/${PREFIX}/checkov-report.json)" >> $GITHUB_STEP_SUMMARY
-            echo "- **Markdown Summary:** [Open in AWS Console](https://console.aws.amazon.com/s3/object/${S3_BUCKET}/${PREFIX}/report.md) | [Download (1h)](https://${S3_BUCKET}.s3.${AWS_REGION}.amazonaws.com/${PREFIX}/report.md)" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "*Reports uploaded successfully*" >> $GITHUB_STEP_SUMMARY
+## AWS OIDC Configuration
 
-      - name: Post Security Scan Summary to PR
-        uses: marocchino/sticky-pull-request-comment@v2
-        with:
-            path: report.md
+### Trust Relationship Setup
+
+**⚠️ IMPORTANT**: When creating a new repository, the pipeline will fail to connect with AWS because the repository needs to be added to the OIDC trust relationship.
+
+The security scanning pipeline uses AWS OIDC (OpenID Connect) to authenticate with AWS. Each repository must be explicitly added to the trust relationship policy.
+
+### How to Add Your Repository
+
+To connect your new repository with AWS, you need to add your repository details to the trust relationship policy in the AWS IAM role `Githubactions`.
+
+#### Step 1: Access AWS IAM Console
+1. Go to AWS IAM Console
+2. Navigate to **Roles** → **Githubactions**
+3. Click on **Trust relationships** tab
+4. Click **Edit trust policy**
+
+#### Step 2: Add Your Repository
+Add your repository entries to the `"token.actions.githubusercontent.com:sub"` array in the JSON policy:
+
+```json
+"token.actions.githubusercontent.com:sub": [
+    "repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/main",
+    "repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/develop", 
+    "repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/feature*",
+    "repo:YOUR-ORG/YOUR-REPO:pull_request"
+]
+```
+
+#### Step 3: Repository Entry Format
+Replace `YOUR-ORG/YOUR-REPO` with your actual repository details:
+
+- **`repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/main`** - For main branch
+- **`repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/develop`** - For develop branch  
+- **`repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/feature*`** - For all feature branches
+- **`repo:YOUR-ORG/YOUR-REPO:pull_request`** - For pull requests
+
+#### Step 4: Save Changes
+1. Click **Update policy** to save the changes
+2. Your repository will now be able to authenticate with AWS
+
+### Example
+If your repository is `aivar-tech/my-new-app`, add these entries:
+```json
+"repo:aivar-tech/my-new-app:ref:refs/heads/main",
+"repo:aivar-tech/my-new-app:ref:refs/heads/develop",
+"repo:aivar-tech/my-new-app:ref:refs/heads/feature*",
+"repo:aivar-tech/my-new-app:pull_request"
+```
+
+## Security Scan CI/CD Pipeline
+
+### Workflow Overview
+The `security-scan.yml` workflow is a comprehensive security scanning pipeline that automatically validates code quality and security on every Pull Request.
+
+### Workflow Trigger
+The security scanning pipeline is automatically triggered on **Pull Requests**:
+- **Opened**: When a new PR is created
+- **Synchronized**: When new commits are pushed to the PR
+- **Reopened**: When a closed PR is reopened
+
+### Environment Detection Logic
+
+The pipeline intelligently detects the target environment based on branch patterns:
+
+```yaml
+if: |
+  (startsWith(github.head_ref, 'feature/') && github.base_ref == 'develop') ||
+  (github.head_ref == 'develop' && github.base_ref == 'main')
+```
+
+#### Branch Flow Strategy
+1. **Feature Branches → Develop**: Uses `dev.tfvars` (Development environment)
+   - Example: `feature/user-authentication` → `develop`
+   - Purpose: Test new features in development environment
+
+2. **Develop → Main**: Uses `prod.tfvars` (Production environment)
+   - Example: `develop` → `main`
+   - Purpose: Deploy tested features to production
+
+#### Why This Logic?
+- **Feature Branch Management**: Multiple feature branches can be developed simultaneously
+- **Quality Gates**: All features are merged into `develop` for integration testing
+- **Production Safety**: Only thoroughly tested code from `develop` reaches `main`
+- **Efficiency**: Reduces merge conflicts and ensures systematic deployment
+
+### Pipeline Execution Flow
+
+1. **Code Checkout**: Repository code is checked out
+2. **AWS Authentication**: Configured using IAM role-based authentication
+3. **Tool Installation**: Bandit and Checkov are installed
+4. **Environment Detection**: Determines which `.tfvars` file to use
+5. **Terraform Operations**:
+   - `terraform init`: Initialize Terraform
+   - `terraform plan`: Generate execution plan
+   - Convert plan to JSON for Checkov analysis
+6. **Security Scans**:
+   - Bandit scans Python files
+   - Checkov scans Terraform plan
+7. **Report Generation**: Creates comprehensive security report
+8. **S3 Upload**: Stores reports in AWS S3 for audit trail
+9. **PR Comments**: Posts findings directly to PR with line-by-line links
+
+## Working with Pull Requests
+
+### After Creating a Pull Request
+
+#### 1. Automated Workflow Execution
+- The security scan workflow runs automatically
+- Progress is visible in the **GitHub Actions** tab
+- Real-time status updates are provided
+
+#### 2. Security Report Access
+- **S3 Storage**: All reports are stored in `s3://github-pullrequest-reports/{repo-name}/{branch-name}/`
+- **Direct Links**: Reports are accessible via AWS Console and direct download links
+- **Report Types**:
+  - `bandit-report.json`: Python security findings
+  - `checkov-report.json`: Infrastructure security findings
+  - `report.md`: Human-readable summary
+
+#### 3. PR Comment Integration
+- **Line-by-line Comments**: Failed security findings are posted as PR comments
+- **Direct Links**: Each comment includes a link to the exact line of code
+- **Contextual Information**: Severity, confidence, and remediation guidance
+
+## Troubleshooting
+
+### Common Issues
+
+#### 1. Pipeline Failures
+- **Check folder structure**: Ensure files are in correct locations
+- **Verify permissions**: Check AWS IAM role permissions
+- **Review logs**: Check GitHub Actions logs for specific errors
+- **Summary report not generated**: If there are too many errors, the summary report may not be generated in the PR. In this case, view the detailed reports in the S3 bucket - the location is provided in the GitHub Actions tab
+
+### Getting Help
+
+If any help is needed, contact the **DevOps team**.
+
+---
+
+*This repository follows the Aivar standard for secure, compliant, and maintainable infrastructure code.*
