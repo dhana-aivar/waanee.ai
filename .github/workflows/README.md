@@ -1,225 +1,271 @@
-# Security Scan Pipeline
+# Aivar Security Scan Pipeline Template
 
-## Project Overview
+## Overview
 
-The Security Scan Pipeline is a GitHub Actions workflow designed to automatically perform security vulnerability scanning on pull requests. This pipeline integrates multiple security scanning tools to ensure code quality and security compliance before code merges.
+Our **Aivar organization** implements a comprehensive **security scanning CI/CD pipeline** using GitHub Actions. The pipeline automatically scans **`.tf`**, **`.tfvars`**, and **`.py`** files on every Pull Request, ensuring code quality and security compliance before merging.
 
-### Main Features
-- **Automated Security Scanning**: Runs on every pull request to detect security vulnerabilities
-- **Multi-Tool Integration**: Combines Bandit (Python security linter) and Checkov (Infrastructure as Code security scanner)
-- **Conditional Execution**: Only runs on specific branch combinations to optimize CI/CD efficiency
-- **Automated Reporting**: Posts scan results directly to pull requests for easy review
-- **JSON Report Generation**: Creates structured reports for detailed analysis
+### Technologies Used
+- **Security Scanning**: 
+  - **Bandit** - Python code security analysis
+  - **Checkov** - Terraform/Infrastructure security scanning
+- **CI/CD**: GitHub Actions with automated security validation
+- **Cloud Platform**: AWS 
 
-### Typical Use Cases
-- Pre-merge security validation for feature branches
-- Infrastructure code security scanning (Terraform, CloudFormation)
-- Python code security analysis
-- Automated security compliance checks
+## Project Structure
 
-## Pipeline Workflow Description
+**⚠️ MANDATORY**: All files must be organized in the correct folders:
 
-### Trigger Conditions
-The pipeline is triggered on pull requests with the following conditions:
-- **Event Types**: `opened`, `synchronize`, `reopened`
-- **Branch Combinations**:
-  - Feature branches (`feat/*`) → `development`
-  - `development` → `stage`
-  - `stage` → `main`
+- **Application files** (Python, JavaScript, etc.) → **`app/`** folder
+- **Terraform files** (`.tf`, `.tfvars`) → **`Terraform/`** folder
 
-### Workflow Stages
+This organization is required for the security scanning pipeline to function correctly.
 
-#### 1. **Environment Setup**
-```yaml
-- uses: actions/checkout@v3
-- name: Install Bandit and Checkov
-  run: |
-    pip install bandit checkov
 ```
-- **Purpose**: Prepares the Ubuntu runner with necessary security scanning tools
-- **Tools Installed**: Bandit (Python security linter), Checkov (IaC security scanner)
-
-#### 2. **Bandit Security Scan**
-```yaml
-- name: Run Bandit
-  run: bandit -r . -f json -o bandit-report.json || true
-```
-- **Purpose**: Scans Python code for common security issues
-- **Scope**: Recursive scan of entire repository
-- **Output**: JSON format report
-- **Error Handling**: Continues execution even if vulnerabilities are found
-
-#### 3. **Checkov Infrastructure Scan**
-```yaml
-- name: Run Checkov
-  run: checkov -d . -o json > checkov-report.json || true
-```
-- **Purpose**: Scans Infrastructure as Code files (Terraform, CloudFormation, etc.)
-- **Scope**: Directory-based scan
-- **Output**: JSON format report
-- **Error Handling**: Continues execution even if vulnerabilities are found
-
-#### 4. **Report Generation**
-```yaml
-- name: Format Reports
-  run: |
-    echo "### Bandit Report" > report.md
-    cat bandit-report.json >> report.md
-    echo -e "\n---\n### Checkov Summary" >> report.md
-    jq -r '
-      .[] | select(.check_type == "terraform") | .summary |
-      "Passed Checks: \(.passed)\nFailed Checks: \(.failed)\nSkipped Checks: \(.skipped)"
-    ' checkov-report.json >> report.md
-```
-- **Purpose**: Formats scan results into a readable markdown report
-- **Content**: 
-  - Full Bandit scan results
-  - Checkov summary with passed/failed/skipped checks
-  - Structured for easy review
-
-#### 5. **PR Comment Posting**
-```yaml
-- name: Post Security Scan Summary to PR
-  uses: marocchino/sticky-pull-request-comment@v2
-  with:
-    path: report.md
-```
-- **Purpose**: Automatically posts scan results as a comment on the pull request
-- **Feature**: Sticky comment that updates with each new scan
-
-## Integration Guide
-
-### Step 1: File Placement
-Place the `security-scan.yml` file in your repository at:
-```
-.github/workflows/security-scan.yml
+repo-root/
+├── .github/
+│   └── workflows/
+│       └── security-scan.yml          # Main security scanning CI/CD pipeline
+├── app/                               # Application source code
+│   ├── src/                           # Source code files
+│   ├── requirements.txt               # Python dependencies
+│   └── main.py                        # Main application file
+├── Terraform/                         # Infrastructure-as-Code (IaC) files
+│   ├── environments/                  # Environment-specific configurations
+│   │   ├── dev.tfvars                 # Development environment variables
+│   │   └── prod.tfvars                # Production environment variables
+│   ├── modules/                       # Reusable Terraform modules
+│   │   └── ec2/                       # EC2 instance module
+│   ├── main.tf                        # Root Terraform configuration
+│   ├── variables.tf                   # Terraform variables
+│   ├── output.tf                      # Terraform outputs
+│   └── vulnerable.py                  # Example file for security testing
+├── README.md                          # This documentation
+└── .gitignore                         # Git ignore rules
 ```
 
-### Step 2: Configure Branch Strategy
-Modify the conditional logic in the workflow to match your branch strategy:
+### Folder Structure Explanation
+
+#### `.github/workflows/`
+- **`security-scan.yml`**: Contains the GitHub Actions workflow that runs security scans
+- **Trigger**: Automatically runs on Pull Requests (opened, synchronized, reopened)
+- **Purpose**: Ensures code security before merging
+
+#### `app/` Directory
+- **Purpose**: Contains all application source code
+- **Contents**: Python files, JavaScript files, configuration files, etc.
+- **Security Scanning**: All `.py` files in this directory are scanned by Bandit for security vulnerabilities
+- **Structure**: Organize your application code with subdirectories like `src/`, `config/`, etc.
+
+#### `Terraform/` Directory
+- **Purpose**: Contains all Infrastructure-as-Code (IaC) files
+- **Contents**: 
+  - **`main.tf`**: Root Terraform configuration
+  - **`variables.tf`**: Input variables
+  - **`output.tf`**: Output values
+  - **`environments/`**: Environment-specific variable files (`dev.tfvars`, `prod.tfvars`)
+  - **`modules/`**: Reusable Terraform modules (e.g., `ec2/`)
+- **Security Scanning**: All `.tf` and `.tfvars` files are scanned by Checkov for infrastructure security issues
+
+> **⚠️ Important**: This is the **standard Aivar repository folder structure** that all contributors must follow. Deviating from this structure will break the CI/CD pipeline and security scanning.
+
+## Implementation Steps
+
+#### 1. Repository Setup
+1. **Create Repository from Aivar Template**:
+   - Go to GitHub and create a new repository using **'Aivar Template'**
+   - Name your repository and create it
+
+2. **Clone the Repository Locally**:
+```bash
+# Clone the repository
+git clone <repository-url>
+cd <repository-name>
+```
+
+#### 2. Branch Creation Order (MANDATORY)
+**⚠️ CRITICAL**: The following branch creation order must be followed exactly:
+
+1. **Main Branch** (created automatically when repository is created from template)
+2. **Develop Branch** (create from main)
+3. **Feature Branches** (create from develop)
+
+```bash
+# Step 1: Ensure you're on main branch
+git checkout main
+
+# Step 2: Create develop branch from main
+git checkout -b develop
+git push origin develop
+
+# Step 3: Create feature branch from develop
+git checkout develop
+git checkout -b feature/your-feature-name
+```
+
+#### 3. Follow Folder Structure
+- Place application code in the `app/` directory
+- Place Terraform code in the `Terraform/` directory
+- Use environment-specific `.tfvars` files
+- Follow module structure for reusable components
+
+#### 4. Development Workflow
+```bash
+# Make your changes
+# Follow the folder structure guidelines
+
+# Commit and push
+git add .
+git commit -m "feat: add new feature"
+git push origin feature/your-feature-name
+```
+
+#### 5. Create Pull Request
+- **⚠️ Prerequisite**: Ensure your repository is added to the AWS OIDC trust relationship (see [AWS OIDC Configuration](#aws-oidc-configuration) section)
+- Create PR from `feature/*` to `develop`
+- Wait for security scan completion
+- Review findings and remediate issues
+- Address any PR comments
+
+## AWS OIDC Configuration
+
+### Trust Relationship Setup
+
+**⚠️ IMPORTANT**: When creating a new repository, the pipeline will fail to connect with AWS because the repository needs to be added to the OIDC trust relationship.
+
+The security scanning pipeline uses AWS OIDC (OpenID Connect) to authenticate with AWS. Each repository must be explicitly added to the trust relationship policy.
+
+### How to Add Your Repository
+
+To connect your new repository with AWS, you need to add your repository details to the trust relationship policy in the AWS IAM role `Githubactions`.
+
+#### Step 1: Access AWS IAM Console
+1. Go to AWS IAM Console
+2. Navigate to **Roles** → **Githubactions**
+3. Click on **Trust relationships** tab
+4. Click **Edit trust policy**
+
+#### Step 2: Add Your Repository
+Add your repository entries to the `"token.actions.githubusercontent.com:sub"` array in the JSON policy:
+
+```json
+"token.actions.githubusercontent.com:sub": [
+    "repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/main",
+    "repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/develop", 
+    "repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/feature*",
+    "repo:YOUR-ORG/YOUR-REPO:pull_request"
+]
+```
+
+#### Step 3: Repository Entry Format
+Replace `YOUR-ORG/YOUR-REPO` with your actual repository details:
+
+- **`repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/main`** - For main branch
+- **`repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/develop`** - For develop branch  
+- **`repo:YOUR-ORG/YOUR-REPO:ref:refs/heads/feature*`** - For all feature branches
+- **`repo:YOUR-ORG/YOUR-REPO:pull_request`** - For pull requests
+
+#### Step 4: Save Changes
+1. Click **Update policy** to save the changes
+2. Your repository will now be able to authenticate with AWS
+
+### Example
+If your repository is `aivar-tech/my-new-app`, add these entries:
+```json
+"repo:aivar-tech/my-new-app:ref:refs/heads/main",
+"repo:aivar-tech/my-new-app:ref:refs/heads/develop",
+"repo:aivar-tech/my-new-app:ref:refs/heads/feature*",
+"repo:aivar-tech/my-new-app:pull_request"
+```
+
+## Security Scan CI/CD Pipeline
+
+### Workflow Overview
+The `security-scan.yml` workflow is a comprehensive security scanning pipeline that automatically validates code quality and security on every Pull Request.
+
+### Workflow Trigger
+The security scanning pipeline is automatically triggered on **Pull Requests**:
+- **Opened**: When a new PR is created
+- **Synchronized**: When new commits are pushed to the PR
+- **Reopened**: When a closed PR is reopened
+
+### Environment Detection Logic
+
+The pipeline intelligently detects the target environment based on branch patterns:
 
 ```yaml
 if: |
-  (startsWith(github.head_ref, 'feat/') && github.base_ref == 'development') ||
-  (github.head_ref == 'development' && github.base_ref == 'stage') ||
-  (github.head_ref == 'stage' && github.base_ref == 'main')
+  (startsWith(github.head_ref, 'feature/') && github.base_ref == 'develop') ||
+  (github.head_ref == 'develop' && github.base_ref == 'main')
 ```
 
-**Customize for your workflow:**
-- Replace `feat/` with your feature branch prefix
-- Adjust branch names (`development`, `stage`, `main`) to match your workflow
-- Add or remove branch combinations as needed
+#### Branch Flow Strategy
+1. **Feature Branches → Develop**: Uses `dev.tfvars` (Development environment)
+   - Example: `feature/user-authentication` → `develop`
+   - Purpose: Test new features in development environment
 
-### Step 3: Configure Permissions
-Ensure your repository has the required permissions:
-```yaml
-permissions:
-  contents: read
-  pull-requests: write
-```
+2. **Develop → Main**: Uses `prod.tfvars` (Production environment)
+   - Example: `develop` → `main`
+   - Purpose: Deploy tested features to production
 
-### Step 4: Customize Scan Scope
-Modify scan commands based on your project structure:
+#### Why This Logic?
+- **Feature Branch Management**: Multiple feature branches can be developed simultaneously
+- **Quality Gates**: All features are merged into `develop` for integration testing
+- **Production Safety**: Only thoroughly tested code from `develop` reaches `main`
+- **Efficiency**: Reduces merge conflicts and ensures systematic deployment
 
-**For Python-only projects:**
-```yaml
-- name: Run Bandit
-  run: bandit -r ./src -f json -o bandit-report.json || true
-```
+### Pipeline Execution Flow
 
-**For specific IaC directories:**
-```yaml
-- name: Run Checkov
-  run: checkov -d ./terraform -o json > checkov-report.json || true
-```
+1. **Code Checkout**: Repository code is checked out
+2. **AWS Authentication**: Configured using IAM role-based authentication
+3. **Tool Installation**: Bandit and Checkov are installed
+4. **Environment Detection**: Determines which `.tfvars` file to use
+5. **Terraform Operations**:
+   - `terraform init`: Initialize Terraform
+   - `terraform plan`: Generate execution plan
+   - Convert plan to JSON for Checkov analysis
+6. **Security Scans**:
+   - Bandit scans Python files
+   - Checkov scans Terraform plan
+7. **Report Generation**: Creates comprehensive security report
+8. **S3 Upload**: Stores reports in AWS S3 for audit trail
+9. **PR Comments**: Posts findings directly to PR with line-by-line links
 
-### Automatic Execution
-The pipeline runs automatically when:
-- A pull request is opened
-- New commits are pushed to a pull request
-- A pull request is reopened
+## Working with Pull Requests
 
-### Manual Execution
-To run the pipeline manually:
+### After Creating a Pull Request
 
-1. **Via GitHub UI:**
-   - Go to your repository's Actions tab
-   - Select "Security Scan" workflow
-   - Click "Run workflow"
-   - Select the branch and click "Run workflow"
+#### 1. Automated Workflow Execution
+- The security scan workflow runs automatically
+- Progress is visible in the **GitHub Actions** tab
+- Real-time status updates are provided
 
-2. **Via GitHub CLI:**
-   ```bash
-   gh workflow run "Security Scan" --ref your-branch-name
-   ```
+#### 2. Security Report Access
+- **S3 Storage**: All reports are stored in `s3://github-pullrequest-reports/{repo-name}/{branch-name}/`
+- **Direct Links**: Reports are accessible via AWS Console and direct download links
+- **Report Types**:
+  - `bandit-report.json`: Python security findings
+  - `checkov-report.json`: Infrastructure security findings
+  - `report.md`: Human-readable summary
 
-### Trigger Conditions
-The pipeline only executes when the branch combination matches the configured conditions. Ensure your pull requests follow the expected branch naming convention.
+#### 3. PR Comment Integration
+- **Line-by-line Comments**: Failed security findings are posted as PR comments
+- **Direct Links**: Each comment includes a link to the exact line of code
+- **Contextual Information**: Severity, confidence, and remediation guidance
 
+## Troubleshooting
 
+### Common Issues
 
-### Common Issues and Solutions
+#### 1. Pipeline Failures
+- **Check folder structure**: Ensure files are in correct locations
+- **Verify permissions**: Check AWS IAM role permissions
+- **Review logs**: Check GitHub Actions logs for specific errors
+- **Summary report not generated**: If there are too many errors, the summary report may not be generated in the PR. In this case, view the detailed reports in the S3 bucket - the location is provided in the GitHub Actions tab
 
-#### 1. **Pipeline Not Triggering**
-- **Issue**: Pipeline doesn't run on pull requests
-- **Solution**: Check branch naming and conditional logic in the `if` statement
-- **Debug**: Add a simple job without conditions to test trigger
+### Getting Help
 
-#### 2. **Permission Errors**
-- **Issue**: `pull-requests: write` permission denied
-- **Solution**: Ensure repository settings allow workflow to write to pull requests
-- **Location**: Repository Settings → Actions → General → Workflow permissions
-
-#### 3. **Tool Installation Failures**
-- **Issue**: Bandit or Checkov installation fails
-- **Solution**: Add Python version specification:
-  ```yaml
-  - name: Set up Python
-    uses: actions/setup-python@v4
-    with:
-      python-version: '3.9'
-  ```
-
-#### 4. **Report Formatting Issues**
-- **Issue**: JSON parsing errors in report generation
-- **Solution**: Add error handling:
-  ```yaml
-  - name: Safe Report Generation
-    run: |
-      echo "### Security Report" > report.md
-      if [ -f bandit-report.json ]; then
-        cat bandit-report.json >> report.md
-      else
-        echo "No Bandit report generated" >> report.md
-      fi
-  ```
-
-#### 5. **Comment Not Posting**
-- **Issue**: Scan results not appearing in PR comments
-- **Solution**: 
-  - Check if `report.md` file exists
-  - Verify `marocchino/sticky-pull-request-comment@v2` action is working
-  - Ensure repository has proper permissions
-
-
-## Workflow File Placement
-
-### Correct Location
-Place the workflow file at:
-```
-your-repository/
-├── .github/
-│   └── workflows/
-│       └── security-scan.yml
-```
-
-
-### Security Best Practices
-- Never commit sensitive information in workflow files
-- Use GitHub Secrets for API keys and tokens
-- Regularly update action versions for security patches
-- Review and validate all third-party actions used
+If any help is needed, contact the **DevOps team**.
 
 ---
 
-**Note**: This pipeline is designed for security scanning and should be used as part of a comprehensive security strategy. Regular manual security reviews and penetration testing should complement automated scanning. 
+*This repository follows the Aivar standard for secure, compliant, and maintainable infrastructure code.*
