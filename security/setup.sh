@@ -21,26 +21,30 @@ fi
 # 3) install detect-secrets for local secret scanning
 python3 -m pip install --user detect-secrets --break-system-packages || true
 
-# 4) install pre-commit hooks into .git/hooks
-echo "Installing pre-commit hooks..."
-pre-commit install --hook-type pre-commit
-pre-commit install --hook-type pre-push || true
-
-# 5) set hooks path so the template's .githooks is used (after pre-commit install)
-echo "Setting up git hooks path..."
+# 4) unset hooks path first if it's set (needs to be done before pre-commit install)
+echo "Checking git hooks path..."
 if git config core.hooksPath >/dev/null 2>&1; then
   echo "core.hooksPath is already set to: $(git config core.hooksPath)"
   echo "Unsetting it first..."
   git config --unset-all core.hooksPath
 fi
+
+# 5) install pre-commit hooks into .git/hooks
+echo "Installing pre-commit hooks..."
+pre-commit install --hook-type pre-commit
+pre-commit install --hook-type pre-push || true
+
+# 6) set hooks path so the template's .githooks is used (after pre-commit install)
+echo "Setting up git hooks path..."
 git config core.hooksPath .githooks
 
-# 6) generate baseline for detect-secrets if missing
-if [ ! -f .secrets.baseline ]; then
-  echo "Generating .secrets.baseline using detect-secrets..."
-  detect-secrets scan > .secrets.baseline || true
-  git add .secrets.baseline
+# 7) generate baseline for detect-secrets if missing
+if [ ! -f security/.secrets.baseline ]; then
+  echo "Generating security/.secrets.baseline using detect-secrets..."
+  detect-secrets scan > security/.secrets.baseline || true
+  git add security/.secrets.baseline
   git commit -m "chore: add detect-secrets baseline" || true
 fi
 
 echo "Done. pre-commit installed and hooks enabled. Run 'pre-commit run --all-files' to test."
+

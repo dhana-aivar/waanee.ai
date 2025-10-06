@@ -7,7 +7,7 @@ This repository template provides automated secret detection for your code commi
 After cloning this repository, run:
 
 ```bash
-./setup.sh
+./security/setup.sh
 ```
 
 This will:
