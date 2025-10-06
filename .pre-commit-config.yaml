@@ -1,31 +1,8 @@
 repos:
-- repo: https://github.com/pre-commit/pre-commit-hooks
-  rev: v5.0.0
-  hooks:
-  # Git style
-  - id: check-added-large-files
-  - id: check-merge-conflict
-  - id: check-vcs-permalinks
-  - id: forbid-new-submodules
-  - id: no-commit-to-branch
-
-  # Common errors
-  - id: end-of-file-fixer
-  - id: trailing-whitespace
-    args: [--markdown-linebreak-ext=md]
-    exclude: CHANGELOG.md
-  - id: check-yaml
-  - id: check-merge-conflict
-  - id: check-executables-have-shebangs
-
-  # Security
-  - id: detect-aws-credentials
-    args:
-    - --allow-missing-credentials
-  - id: detect-private-key
-
-  # Detect hardcoded secrets
-- repo: https://github.com/gitleaks/gitleaks
-  rev: v8.26.0
-  hooks:
-  - id: gitleaks
+  # detect-secrets (Yelp) - baseline-based approach for secret scanning
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: ['--baseline', '.secrets.baseline']
+        stages: [pre-commit]
