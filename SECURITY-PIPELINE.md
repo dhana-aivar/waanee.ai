@@ -25,6 +25,9 @@ repo-root/
 ├── .github/
 │   └── workflows/
 │       └── security-scan.yml          # Main security scanning CI/CD pipeline
+├── .githooks/
+│   └── pre-commit                     # Pre-Commit Setup
+├── .pre-commit-config.yaml            # Precommit configuration
 ├── app/                               # Application source code
 │   ├── src/                           # Source code files
 │   ├── requirements.txt               # Python dependencies

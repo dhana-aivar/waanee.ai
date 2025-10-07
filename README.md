@@ -1,22 +1,35 @@
 # Pre-Commit Security Template
 
-This repository template provides automated secret detection for your code commits.
 
-## Quick Setup for Team Members
+## 🚨 **IMPORTANT: MANDATORY FIRST STEP** 🚨
 
-After cloning this repository, run:
+### **AFTER CLONING THIS REPOSITORY, YOU MUST RUN:**
 
 ```bash
 ./security/setup.sh
 ```
 
-This will:
+**This step is REQUIRED before making any commits!**
+
+---
+
+> **Note:** Feel free to customize this README file to match your project's needs after completing the setup.
+
+---
+
+## About This Template
+
+This repository template provides automated secret detection for your code commits.
+
+## What the Setup Script Does
+
+Running `./security/setup.sh` will:
 - Install pre-commit hooks
 - Install detect-secrets
 - Configure git hooks
 - Generate secrets baseline
 
-## What It Does
+## What It Protects Against
 
 Automatically scans your commits for:
 - AWS Keys
@@ -27,5 +40,10 @@ Automatically scans your commits for:
 - High-entropy strings
 - And 27+ other secret types
 
+**If secrets are detected, the commit will be blocked.**
 
-If secrets are detected, the commit will be blocked.
+
+## Support
+
+For any inquiries or problems, kindly contact the DevOps team.
+
