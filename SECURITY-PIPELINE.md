@@ -6,10 +6,13 @@ Our **Aivar organization** implements a comprehensive **security scanning CI/CD 
 
 ### Technologies Used
 - **Security Scanning**: 
+  - **SonarQube** - Code quality and static analysis
   - **Bandit** - Python code security analysis
+  - **Trivy** - Container image and Dockerfile vulnerability scanner
+  - **Hadolint** - Dockerfile linter and best practices checker
   - **Checkov** - Terraform/Infrastructure security scanning
 - **CI/CD**: GitHub Actions with automated security validation
-- **Cloud Platform**: AWS 
+- **Cloud Platform**: AWS (S3 for report storage, OIDC for authentication) 
 
 ## Project Structure
 
@@ -17,6 +20,7 @@ Our **Aivar organization** implements a comprehensive **security scanning CI/CD 
 
 - **Application files** (Python, JavaScript, etc.) → **`app/`** folder
 - **Terraform files** (`.tf`, `.tfvars`) → **`Terraform/`** folder
+- **Dockerfile** → Root directory (for Trivy and Hadolint scanning)
 
 This organization is required for the security scanning pipeline to function correctly.
 
@@ -40,8 +44,9 @@ repo-root/
 │   │   └── ec2/                       # EC2 instance module
 │   ├── main.tf                        # Root Terraform configuration
 │   ├── variables.tf                   # Terraform variables
-│   ├── output.tf                      # Terraform outputs
-│   └── vulnerable.py                  # Example file for security testing
+│   └── output.tf                      # Terraform outputs
+├── Dockerfile                         # Docker configuration (scanned by Trivy & Hadolint)
+├── sonar-project.properties           # SonarQube configuration
 ├── README.md                          # This documentation
 └── .gitignore                         # Git ignore rules
 ```
@@ -56,7 +61,9 @@ repo-root/
 #### `app/` Directory
 - **Purpose**: Contains all application source code
 - **Contents**: Python files, JavaScript files, configuration files, etc.
-- **Security Scanning**: All `.py` files in this directory are scanned by Bandit for security vulnerabilities
+- **Security Scanning**: 
+  - **Bandit**: Scans all `.py` files for Python security vulnerabilities
+  - **SonarQube**: Performs static code analysis on all code files
 - **Structure**: Organize your application code with subdirectories like `src/`, `config/`, etc.
 
 #### `Terraform/` Directory
@@ -67,7 +74,13 @@ repo-root/
   - **`output.tf`**: Output values
   - **`environments/`**: Environment-specific variable files (`dev.tfvars`, `prod.tfvars`)
   - **`modules/`**: Reusable Terraform modules (e.g., `ec2/`)
-- **Security Scanning**: All `.tf` and `.tfvars` files are scanned by Checkov for infrastructure security issues
+- **Security Scanning**: All `.tf` and `.tfvars` files are scanned by **Checkov** for infrastructure security issues
+
+#### `Dockerfile` (Root Directory)
+- **Purpose**: Docker container configuration
+- **Security Scanning**: 
+  - **Trivy**: Scans for HIGH and CRITICAL severity vulnerabilities in Dockerfile configurations
+  - **Hadolint**: Lints Dockerfile for best practices and security misconfigurations
 
 > **⚠️ Important**: This is the **standard Aivar repository folder structure** that all contributors must follow. Deviating from this structure will break the CI/CD pipeline and security scanning.
 
@@ -196,6 +209,42 @@ If your repository is `aivar-tech/my-new-app`, add these entries:
 "repo:aivar-tech/my-new-app:pull_request"
 ```
 
+## SonarQube Configuration
+
+### GitHub Secrets Setup
+
+**⚠️ IMPORTANT**: SonarQube scanning requires GitHub repository secrets to be configured. If these secrets are not set, the SonarQube scan will be skipped and the workflow will continue with other security scanners.
+
+#### Required Secrets
+
+1. **`SONAR_HOST_URL`**: The URL of your SonarQube server
+   - Example: `https://sonarqube.aivar.app/`
+   - Format: Must include protocol (`https://` or `http://`)
+
+2. **`SONAR_TOKEN`**: Authentication token for SonarQube
+   - This token is used to authenticate with the SonarQube API
+   - Generate this token from your SonarQube server's user settings
+
+#### How to Configure
+
+1. Go to your GitHub repository
+2. Navigate to **Settings** → **Secrets and variables** → **Actions**
+3. Click **New repository secret**
+4. Add the following secrets:
+   - Name: `SONAR_HOST_URL`, Value: Your SonarQube server URL
+   - Name: `SONAR_TOKEN`, Value: Your SonarQube authentication token
+
+#### SonarQube Project Configuration
+
+The workflow uses `sonar-project.properties` file in the repository root to configure the SonarQube project key. Ensure this file exists with the correct project key:
+
+```properties
+sonar.projectKey="your-project-key"
+sonar.sources=.
+```
+
+**Note**: The `sonar.host.url` and `sonar.token` in `sonar-project.properties` are overridden by GitHub secrets for security.
+
 ## Security Scan CI/CD Pipeline
 
 ### Workflow Overview
@@ -217,24 +266,32 @@ if: |
   (github.head_ref == 'develop' && github.base_ref == 'main')
 ```
 
-
-
 ### Pipeline Execution Flow
 
 1. **Code Checkout**: Repository code is checked out
-2. **AWS Authentication**: Configured using IAM role-based authentication
-3. **Tool Installation**: Bandit and Checkov are installed
-4. **Environment Detection**: Determines which `.tfvars` file to use
-5. **Terraform Operations**:
-   - `terraform init`: Initialize Terraform
-   - `terraform plan`: Generate execution plan
-   - Convert plan to JSON for Checkov analysis
-6. **Security Scans**:
-   - Bandit scans Python files
-   - Checkov scans Terraform plan
-7. **Report Generation**: Creates comprehensive security report
-8. **S3 Upload**: Stores reports in AWS S3 for audit trail
-9. **PR Comments**: Posts findings directly to PR with line-by-line links
+2. **AWS Authentication**: Configured using OIDC (OpenID Connect) with IAM role-based authentication
+3. **Tool Installation**: 
+   - SonarScanner CLI (for SonarQube)
+   - Bandit (Python security scanner)
+   - Trivy (Dockerfile vulnerability scanner)
+   - Hadolint (Dockerfile linter)
+   - Checkov (Terraform security scanner)
+4. **Environment Detection**: Determines which `.tfvars` file to use based on branch pattern
+5. **Security Scans** (run in parallel where possible):
+   - **SonarQube**: Static code analysis on all code files
+   - **Bandit**: Scans all Python files in the repository
+   - **Trivy**: Scans Dockerfile for HIGH and CRITICAL vulnerabilities
+   - **Hadolint**: Lints Dockerfile for best practices
+   - **Checkov**: Scans Terraform plan (if Terraform folder exists)
+     - `terraform init`: Initialize Terraform
+     - `terraform plan`: Generate execution plan with appropriate `.tfvars` file
+     - Convert plan to JSON for Checkov analysis
+6. **Report Generation**: Creates comprehensive security report in Markdown format
+7. **S3 Upload**: Stores reports in AWS S3 bucket (`aivar-githubactions-reports`) for audit trail
+8. **PR Comments**: 
+   - Posts summary comment to PR with total issue count and S3 report link
+   - Posts inline review comments for issues found in PR diff (if total issues ≤ 100)
+   - If total issues > 100, inline comments are skipped to avoid rate limits (full report available in S3)
 
 ## Working with Pull Requests
 
@@ -246,27 +303,47 @@ if: |
 - Real-time status updates are provided
 
 #### 2. Security Report Access
-- **S3 Storage**: All reports are stored in `s3://github-pullrequest-reports/{repo-name}/{branch-name}/`
+- **S3 Storage**: All reports are stored in `s3://aivar-githubactions-reports/security-reports/{username}/{repo-name}/{branch-name}/`
 - **Direct Links**: Reports are accessible via AWS Console and direct download links
 - **Report Types**:
+  - `{commit-id}-report.md`: Human-readable summary report (uploaded to S3)
+  - `sonar_issues.json`: SonarQube code quality findings
   - `bandit-report.json`: Python security findings
-  - `checkov-report.json`: Infrastructure security findings
-  - `report.md`: Human-readable summary
+  - `trivy-report.json`: Dockerfile vulnerability findings
+  - `hadolint-report.json`: Dockerfile linting findings
+  - `checkov-report.json`: Infrastructure security findings (if Terraform exists)
 
 #### 3. PR Comment Integration
-- **Line-by-line Comments**: Failed security findings are posted as PR comments
-- **Direct Links**: Each comment includes a link to the exact line of code
-- **Contextual Information**: Severity, confidence, and remediation guidance
+- **Summary Comment**: A comprehensive summary is posted to the PR with:
+  - Total issue count breakdown by scanner
+  - Direct link to full report in S3
+  - Truncation notice if issues exceed 100 (to avoid rate limits)
+- **Inline Review Comments**: 
+  - Posted for issues found in PR diff (only for lines changed in the PR)
+  - **Note**: Inline comments are automatically skipped if total issues > 100 to avoid GitHub API rate limits
+  - Each comment includes a link to the exact line of code
+  - Contextual information: Severity, confidence, scanner type, and remediation guidance
+- **Rate Limit Protection**: The workflow implements intelligent batching and retry logic to handle GitHub API rate limits gracefully
 
 ## Troubleshooting
 
 ### Common Issues
 
 #### 1. Pipeline Failures
-- **Check folder structure**: Ensure files are in correct locations
-- **Verify permissions**: Check AWS IAM role permissions
+- **Check folder structure**: Ensure files are in correct locations (`app/` for code, `Terraform/` for IaC, `Dockerfile` in root)
+- **Verify AWS OIDC permissions**: Ensure repository is added to IAM role trust relationship
+- **Check SonarQube configuration**: Verify `SONAR_HOST_URL` and `SONAR_TOKEN` GitHub secrets are set
 - **Review logs**: Check GitHub Actions logs for specific errors
 - **Summary report not generated**: If there are too many errors, the summary report may not be generated in the PR. In this case, view the detailed reports in the S3 bucket - the location is provided in the GitHub Actions tab
+
+#### 2. Inline Comments Not Appearing
+- **High issue count**: If total issues > 100, inline comments are automatically skipped to avoid rate limits. View the full report in S3.
+- **Issues not in PR diff**: Only issues in files/lines changed in the PR are posted as inline comments
+- **Rate limit errors**: The workflow includes retry logic, but if issues persist, check GitHub API rate limit status
+
+#### 3. SonarQube Scan Skipped
+- **Missing secrets**: If `SONAR_HOST_URL` or `SONAR_TOKEN` GitHub secrets are not configured, SonarQube scan is skipped
+- **Server unreachable**: If SonarQube server is not accessible, scan is skipped and workflow continues with other scanners
 
 ### Getting Help
 
