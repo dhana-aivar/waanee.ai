@@ -209,31 +209,6 @@ If your repository is `aivar-tech/my-new-app`, add these entries:
 "repo:aivar-tech/my-new-app:pull_request"
 ```
 
-## SonarQube Configuration
-
-### GitHub Secrets Setup
-
-**⚠️ IMPORTANT**: SonarQube scanning requires GitHub repository secrets to be configured. If these secrets are not set, the SonarQube scan will be skipped and the workflow will continue with other security scanners.
-
-#### Required Secrets
-
-1. **`SONAR_HOST_URL`**: The URL of your SonarQube server
-   - Example: `https://sonarqube.aivar.app/`
-   - Format: Must include protocol (`https://` or `http://`)
-
-2. **`SONAR_TOKEN`**: Authentication token for SonarQube
-   - This token is used to authenticate with the SonarQube API
-   - Generate this token from your SonarQube server's user settings
-
-#### How to Configure
-
-1. Go to your GitHub repository
-2. Navigate to **Settings** → **Secrets and variables** → **Actions**
-3. Click **New repository secret**
-4. Add the following secrets:
-   - Name: `SONAR_HOST_URL`, Value: Your SonarQube server URL
-   - Name: `SONAR_TOKEN`, Value: Your SonarQube authentication token
-
 #### SonarQube Project Configuration
 
 The workflow uses `sonar-project.properties` file in the repository root to configure the SonarQube project key. Ensure this file exists with the correct project key:
@@ -242,8 +217,6 @@ The workflow uses `sonar-project.properties` file in the repository root to conf
 sonar.projectKey="your-project-key"
 sonar.sources=.
 ```
-
-**Note**: The `sonar.host.url` and `sonar.token` in `sonar-project.properties` are overridden by GitHub secrets for security.
 
 ## Security Scan CI/CD Pipeline
 
@@ -332,7 +305,6 @@ if: |
 #### 1. Pipeline Failures
 - **Check folder structure**: Ensure files are in correct locations (`app/` for code, `Terraform/` for IaC, `Dockerfile` in root)
 - **Verify AWS OIDC permissions**: Ensure repository is added to IAM role trust relationship
-- **Check SonarQube configuration**: Verify `SONAR_HOST_URL` and `SONAR_TOKEN` GitHub secrets are set
 - **Review logs**: Check GitHub Actions logs for specific errors
 - **Summary report not generated**: If there are too many errors, the summary report may not be generated in the PR. In this case, view the detailed reports in the S3 bucket - the location is provided in the GitHub Actions tab
 
@@ -340,10 +312,6 @@ if: |
 - **High issue count**: If total issues > 100, inline comments are automatically skipped to avoid rate limits. View the full report in S3.
 - **Issues not in PR diff**: Only issues in files/lines changed in the PR are posted as inline comments
 - **Rate limit errors**: The workflow includes retry logic, but if issues persist, check GitHub API rate limit status
-
-#### 3. SonarQube Scan Skipped
-- **Missing secrets**: If `SONAR_HOST_URL` or `SONAR_TOKEN` GitHub secrets are not configured, SonarQube scan is skipped
-- **Server unreachable**: If SonarQube server is not accessible, scan is skipped and workflow continues with other scanners
 
 ### Getting Help
 
