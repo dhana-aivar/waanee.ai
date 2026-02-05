@@ -261,8 +261,44 @@ jobs:
           TRIVY_FAILED=$(jq '[.Results[]?.Misconfigurations[]?] | length' trivy-report.json 2>/dev/null || echo "0")
           HADOLINT_FAILED=$(jq '. | length' hadolint-report.json 2>/dev/null || echo "0")
 
+          # Calculate severity breakdowns for each scanner
+          # SonarQube: severity values: BLOCKER, CRITICAL, MAJOR, MINOR, INFO
+          SONAR_HIGH=$(jq '[.issues[] | select(.severity == "BLOCKER" or .severity == "CRITICAL")] | length' sonar_issues.json 2>/dev/null || echo "0")
+          SONAR_MEDIUM=$(jq '[.issues[] | select(.severity == "MAJOR")] | length' sonar_issues.json 2>/dev/null || echo "0")
+          SONAR_LOW=$(jq '[.issues[] | select(.severity == "MINOR" or .severity == "INFO")] | length' sonar_issues.json 2>/dev/null || echo "0")
+          
+          # Checkov: severity field or check_class (Checkov severity mapping)
+          # Checkov may have .severity field or we need to infer from check_class
+          # Try severity field first
+          CHECKOV_HIGH=$(jq '[.results.failed_checks[]? | select((.severity // "") | ascii_upcase | test("HIGH|CRITICAL"))] | length' Terraform/checkov-report.json 2>/dev/null || echo "0")
+          CHECKOV_MEDIUM=$(jq '[.results.failed_checks[]? | select((.severity // "") | ascii_upcase | test("MEDIUM"))] | length' Terraform/checkov-report.json 2>/dev/null || echo "0")
+          CHECKOV_LOW=$(jq '[.results.failed_checks[]? | select((.severity // "") | ascii_upcase | test("LOW|INFO"))] | length' Terraform/checkov-report.json 2>/dev/null || echo "0")
+          # If no severity mapping found, default all to medium (common for Checkov)
+          # This handles cases where Checkov doesn't provide explicit severity
+          if [ "$CHECKOV_HIGH" = "0" ] && [ "$CHECKOV_MEDIUM" = "0" ] && [ "$CHECKOV_LOW" = "0" ] && [ "$CHECKOV_FAILED" != "0" ]; then
+            CHECKOV_MEDIUM=$CHECKOV_FAILED
+          fi
+          
+          # Bandit: issue_severity values: HIGH, MEDIUM, LOW
+          BANDIT_HIGH=$(jq '[.results[] | select(.issue_severity == "HIGH")] | length' bandit-report.json 2>/dev/null || echo "0")
+          BANDIT_MEDIUM=$(jq '[.results[] | select(.issue_severity == "MEDIUM")] | length' bandit-report.json 2>/dev/null || echo "0")
+          BANDIT_LOW=$(jq '[.results[] | select(.issue_severity == "LOW")] | length' bandit-report.json 2>/dev/null || echo "0")
+          
+          # Trivy: Severity values: CRITICAL, HIGH, MEDIUM, LOW
+          TRIVY_HIGH=$(jq '[.Results[]?.Misconfigurations[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL")] | length' trivy-report.json 2>/dev/null || echo "0")
+          TRIVY_MEDIUM=$(jq '[.Results[]?.Misconfigurations[]? | select(.Severity == "MEDIUM")] | length' trivy-report.json 2>/dev/null || echo "0")
+          TRIVY_LOW=$(jq '[.Results[]?.Misconfigurations[]? | select(.Severity == "LOW")] | length' trivy-report.json 2>/dev/null || echo "0")
+          
+          # Hadolint: level values: error, warning, info, style
+          HADOLINT_HIGH=$(jq '[.[] | select(.level == "error")] | length' hadolint-report.json 2>/dev/null || echo "0")
+          HADOLINT_MEDIUM=$(jq '[.[] | select(.level == "warning")] | length' hadolint-report.json 2>/dev/null || echo "0")
+          HADOLINT_LOW=$(jq '[.[] | select(.level == "info" or .level == "style")] | length' hadolint-report.json 2>/dev/null || echo "0")
+
           # Calculate total issues
           TOTAL_ISSUES=$((SONAR_FAILED + CHECKOV_FAILED + BANDIT_FAILED + TRIVY_FAILED + HADOLINT_FAILED))
+          TOTAL_HIGH=$((SONAR_HIGH + CHECKOV_HIGH + BANDIT_HIGH + TRIVY_HIGH + HADOLINT_HIGH))
+          TOTAL_MEDIUM=$((SONAR_MEDIUM + CHECKOV_MEDIUM + BANDIT_MEDIUM + TRIVY_MEDIUM + HADOLINT_MEDIUM))
+          TOTAL_LOW=$((SONAR_LOW + CHECKOV_LOW + BANDIT_LOW + TRIVY_LOW + HADOLINT_LOW))
           
           # Extract S3 path variables
           GITHUB_USERNAME=$(echo "${{ github.repository }}" | cut -d'/' -f1)
@@ -276,11 +312,34 @@ jobs:
           {
             echo "## Security Summary"
             echo "🔴 Total Issues Found: $TOTAL_ISSUES"
+            echo "        🔴 High: $TOTAL_HIGH"
+            echo "        🟠 Medium: $TOTAL_MEDIUM"
+            echo "        🟡 Low: $TOTAL_LOW"
+            echo ""
             echo "🔍 SonarQube (Code Quality): $SONAR_FAILED"
+            echo "        High: $SONAR_HIGH"
+            echo "        Medium: $SONAR_MEDIUM"
+            echo "        Low: $SONAR_LOW"
+            echo ""
             echo "☁️ Checkov (Terraform): $CHECKOV_FAILED"
+            echo "        High: $CHECKOV_HIGH"
+            echo "        Medium: $CHECKOV_MEDIUM"
+            echo "        Low: $CHECKOV_LOW"
+            echo ""
             echo "🐍 Bandit (Python): $BANDIT_FAILED"
+            echo "        High: $BANDIT_HIGH"
+            echo "        Medium: $BANDIT_MEDIUM"
+            echo "        Low: $BANDIT_LOW"
+            echo ""
             echo "🐳 Trivy (Dockerfile): $TRIVY_FAILED"
+            echo "        High: $TRIVY_HIGH"
+            echo "        Medium: $TRIVY_MEDIUM"
+            echo "        Low: $TRIVY_LOW"
+            echo ""
             echo "🔍 Hadolint (Dockerfile): $HADOLINT_FAILED"
+            echo "        High: $HADOLINT_HIGH"
+            echo "        Medium: $HADOLINT_MEDIUM"
+            echo "        Low: $HADOLINT_LOW"
             echo ""
             
             if [ "$TOTAL_ISSUES" -eq 0 ]; then
