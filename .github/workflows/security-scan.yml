@@ -160,12 +160,26 @@ jobs:
 
       - name: Run Trivy Dockerfile Scan
         run: |
-          if [ -f Dockerfile ]; then
-          trivy config --severity HIGH,CRITICAL --format json --output trivy-report.json Dockerfile || true
-          else
-            echo "[]" > trivy-report.json
-            echo "⚠️  Dockerfile not found, skipping Trivy scan"
+          set -e
+          DOCKERFILES=$(find . -type f -name 'Dockerfile')
+      
+          if [ -z "$DOCKERFILES" ]; then
+            # valid empty Trivy result structure
+            echo '{"Results":[]}' > trivy-report.json
+            echo "No Dockerfile found, skipping Trivy scan"
+            exit 0
           fi
+      
+          # Start with empty Trivy-style structure
+          echo '{"Results":[]}' > trivy-report.json
+      
+          for file in $DOCKERFILES; do
+            echo "Scanning $file with Trivy"
+            trivy config --severity HIGH,CRITICAL --format json --output trivy-tmp.json "$file" || true
+            # Merge Results arrays from both JSON files
+            jq -s '{Results: (.[0].Results + .[1].Results)}' trivy-report.json trivy-tmp.json > trivy-merged.json
+            mv trivy-merged.json trivy-report.json
+          done
 
       # --------- Hadolint Steps (Dockerfile Lint) ----------
       - name: Install Hadolint
@@ -175,18 +189,28 @@ jobs:
           sudo mv hadolint /usr/local/bin/hadolint
 
       - name: Run Hadolint Scan
-        id: hadolint_scan
+        id: hadolintscan
         run: |
-          if [ -f Dockerfile ]; then
-          hadolint --format json Dockerfile > hadolint-report.json || true
-          else
+          set -e
+          DOCKERFILES=$(find . -type f -name 'Dockerfile')
+      
+          if [ -z "$DOCKERFILES" ]; then
             echo "[]" > hadolint-report.json
-            echo "⚠️  Dockerfile not found, skipping Hadolint scan"
+            echo "No Dockerfile found, skipping Hadolint scan"
+            exit 0
           fi
-          
-          # Check if there are any issues using jq
-          HADOLINT_ISSUES=$(jq '. | length' hadolint-report.json 2>/dev/null || echo "0")
-          echo "hadolint_issues=$HADOLINT_ISSUES" >> $GITHUB_OUTPUT
+      
+          echo "[]" > hadolint-report.json
+      
+          for file in $DOCKERFILES; do
+            echo "Scanning $file with Hadolint"
+            hadolint --format json "$file" > hadolint-tmp.json || true
+            jq -s 'add' hadolint-report.json hadolint-tmp.json > hadolint-merged.json
+            mv hadolint-merged.json hadolint-report.json
+          done
+      
+          HADOLINT_ISSUES=$(jq 'length' hadolint-report.json 2>/dev/null || echo 0)
+          echo "hadolint_issues=$HADOLINT_ISSUES" >> "$GITHUB_OUTPUT"
           
           if [ "$HADOLINT_ISSUES" -eq 0 ]; then
             echo "✅ No Hadolint issues found"
