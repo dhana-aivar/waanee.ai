@@ -16,8 +16,8 @@ jobs:
   
     if: |
       (startsWith(github.head_ref, 'feature/') && github.base_ref == 'develop') ||
-      (github.head_ref == 'develop' && github.base_ref == 'stage') ||
-      (github.head_ref == 'stage' && github.base_ref == 'main')
+      (github.head_ref == 'develop' && github.base_ref == 'uat') ||
+      (github.head_ref == 'uat' && github.base_ref == 'main')
     runs-on: ubuntu-latest
 
     steps:
@@ -93,6 +93,55 @@ jobs:
               exit 0
             }
 
+      - name: Wait for SonarQube analysis to complete
+        continue-on-error: true
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          # Trim whitespace from secrets
+          SONAR_HOST_URL_TRIMMED=$(echo -n "$SONAR_HOST_URL" | tr -d '\r\n' | xargs)
+          SONAR_TOKEN_TRIMMED=$(echo -n "$SONAR_TOKEN" | tr -d '\r\n' | xargs)
+          [[ ! "$SONAR_HOST_URL_TRIMMED" =~ ^https?:// ]] && SONAR_HOST_URL_TRIMMED="https://${SONAR_HOST_URL_TRIMMED}"
+          SONAR_HOST_URL_TRIMMED="${SONAR_HOST_URL_TRIMMED%/}"
+          
+          REPORT_TASK_FILE=".scannerwork/report-task.txt"
+          if [ ! -f "$REPORT_TASK_FILE" ]; then
+            echo "⚠️  No report-task.txt found (scan may have been skipped). Skipping wait."
+            exit 0
+          fi
+          
+          CE_TASK_ID=$(grep 'ceTaskId=' "$REPORT_TASK_FILE" | cut -d'=' -f2-)
+          if [ -z "$CE_TASK_ID" ]; then
+            echo "⚠️  Could not get ceTaskId. Skipping wait."
+            exit 0
+          fi
+          
+          echo "⏳ Waiting for SonarQube to process analysis (taskId: ${CE_TASK_ID})..."
+          MAX_WAIT=900
+          POLL_INTERVAL=10
+          ELAPSED=0
+          while [ $ELAPSED -lt $MAX_WAIT ]; do
+            STATUS=$(curl -s -u "${SONAR_TOKEN_TRIMMED}:" \
+              "${SONAR_HOST_URL_TRIMMED}/api/ce/task?id=${CE_TASK_ID}" | jq -r '.task.status // "UNKNOWN"')
+            echo "   Status: $STATUS (${ELAPSED}s)"
+            case "$STATUS" in
+              SUCCESS)
+                echo "✅ SonarQube analysis processing complete."
+                exit 0
+                ;;
+              FAILED|CANCELED|ERROR)
+                echo "⚠️  SonarQube task ended with status: $STATUS"
+                exit 0
+                ;;
+              *)
+                sleep $POLL_INTERVAL
+                ELAPSED=$((ELAPSED + POLL_INTERVAL))
+                ;;
+            esac
+          done
+          echo "⚠️  Timeout waiting for SonarQube analysis (${MAX_WAIT}s). Proceeding anyway."
+
       - name: Fetch SonarQube Issues (using GitHub secrets)
         continue-on-error: true
         env:
@@ -106,7 +155,7 @@ jobs:
           # Check if secrets are set
           if [ -z "$SONAR_HOST_URL_TRIMMED" ] || [ -z "$SONAR_TOKEN_TRIMMED" ]; then
             echo "⚠️  WARNING: SonarQube secrets not configured. Creating empty report."
-            echo '{"issues": [], "total": 0}' > sonar_issues.json
+            echo '{"issues": [], "total": 0, "components": []}' > sonar_issues.json
             exit 0
           fi
           
@@ -124,7 +173,7 @@ jobs:
 
           if [ -z "$SONAR_PROJECT_KEY" ]; then
             echo "⚠️  WARNING: sonar.projectKey not found in sonar-project.properties. Creating empty report."
-            echo '{"issues": [], "total": 0}' > sonar_issues.json
+            echo '{"issues": [], "total": 0, "components": []}' > sonar_issues.json
             exit 0
           fi
 
@@ -132,16 +181,49 @@ jobs:
           echo "📋 Project Key: ${SONAR_PROJECT_KEY}"
           echo "🔑 Using SonarQube token from GitHub secrets: [HIDDEN]"
 
-          # Test connectivity and fetch issues
-          if curl -s --max-time 10 -u "${SONAR_TOKEN_TRIMMED}:" \
-            "${SONAR_HOST_URL_TRIMMED}/api/issues/search?componentKeys=${SONAR_PROJECT_KEY}&ps=500" > sonar_issues.json; then
-          echo "Sonar issues JSON (total, count):"
-            jq '.total, .issues | length' sonar_issues.json || echo '{"issues": [], "total": 0}' > sonar_issues.json
+          # Paginate to fetch ALL issues (API returns max 500 per page; total can be 4000+)
+          PS=500
+          P=1
+          echo "⏳ Fetching SonarQube issues (paginated, ps=${PS})..."
+
+          while true; do
+            PAGE_FILE="sonar_page_${P}.json"
+            if ! curl -s --max-time 60 -u "${SONAR_TOKEN_TRIMMED}:" \
+              "${SONAR_HOST_URL_TRIMMED}/api/issues/search?componentKeys=${SONAR_PROJECT_KEY}&ps=${PS}&p=${P}" > "$PAGE_FILE"; then
+              echo "⚠️  Failed to fetch page ${P}. Stopping pagination."
+              break
+            fi
+            TOTAL=$(jq -r '.total // 0' "$PAGE_FILE")
+            COUNT=$(jq -r '.issues | length' "$PAGE_FILE")
+            if [ "$P" -eq 1 ]; then
+              echo "   Total issues on server: ${TOTAL}"
+            fi
+            echo "   Page ${P}: ${COUNT} issues"
+            if [ "$COUNT" -eq 0 ]; then
+              rm -f "$PAGE_FILE"
+              break
+            fi
+            # Last page if we got fewer than PS issues
+            if [ "$COUNT" -lt "$PS" ]; then
+              P=$((P + 1))
+              break
+            fi
+            P=$((P + 1))
+          done
+
+          # Merge all page files into one (issues concatenated, components deduped by key)
+          if ls sonar_page_*.json 1>/dev/null 2>&1; then
+            if ! jq -s '{ total: (.[0].total // 0), issues: (map(.issues) | add), components: (map(.components) | add | unique_by(.key)) }' sonar_page_*.json > sonar_issues.json; then
+              echo "⚠️  Failed to merge SonarQube pages. Using empty report."
+              echo '{"issues": [], "total": 0, "components": []}' > sonar_issues.json
+            fi
+            rm -f sonar_page_*.json
           else
-            echo "⚠️  WARNING: Failed to fetch SonarQube issues. Server may be unreachable."
-            echo "⚠️  Creating empty report to allow workflow to continue."
-            echo '{"issues": [], "total": 0}' > sonar_issues.json
+            echo '{"issues": [], "total": 0, "components": []}' > sonar_issues.json
           fi
+
+          echo "Sonar issues JSON (total, count):"
+          jq '.total, (.issues | length)' sonar_issues.json
 
       # --------- Bandit Steps (Security) ----------
       - name: Install Bandit
