@@ -1,4 +1,3 @@
-
 name: Security Scan
 
 on:
@@ -6,18 +5,14 @@ on:
     types: [opened, synchronize, reopened]
 
 permissions:
-  contents: write
+  contents: read
   pull-requests: write
   id-token: write
 
 jobs:
   security-scan:
-
-  
     if: |
-      (startsWith(github.head_ref, 'feature/') && github.base_ref == 'develop') ||
-      (github.head_ref == 'develop' && github.base_ref == 'uat') ||
-      (github.head_ref == 'uat' && github.base_ref == 'main')
+      (startsWith(github.head_ref, 'feature/') && github.base_ref == 'develop') || (github.head_ref == 'develop' && github.base_ref == 'uat') || (github.head_ref == 'uat' && github.base_ref == 'main')
     runs-on: ubuntu-latest
 
     steps:
@@ -28,12 +23,10 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::283744739430:role/Githubactions
-          aws-region: ap-south-1
+          aws-region: us-east-1
 
-      # --------- Install Tools ----------
-      - name: Install jq
-        run: |
-          sudo apt-get update && sudo apt-get install -y jq
+      - name: Install prerequisites
+        run: sudo apt-get update && sudo apt-get install -y jq curl wget
 
       # --------- SonarQube Steps ----------
       - name: Install SonarScanner CLI
@@ -44,7 +37,6 @@ jobs:
           echo "$PWD/sonar-scanner/bin" >> $GITHUB_PATH
 
       - name: Run SonarQube Scan (using GitHub secrets)
-        continue-on-error: true
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -52,98 +44,11 @@ jobs:
           # Trim whitespace from secrets to avoid newline issues
           SONAR_HOST_URL_TRIMMED=$(echo -n "$SONAR_HOST_URL" | tr -d '\r\n' | xargs)
           SONAR_TOKEN_TRIMMED=$(echo -n "$SONAR_TOKEN" | tr -d '\r\n' | xargs)
-          
-          # Check if secrets are set
-          if [ -z "$SONAR_HOST_URL_TRIMMED" ] || [ -z "$SONAR_TOKEN_TRIMMED" ]; then
-            echo "⚠️  WARNING: SonarQube secrets not configured. Skipping SonarQube scan."
-            echo "[]" > sonar_issues.json
-            exit 0
-          fi
-          
-          # Ensure URL has protocol
-          if [[ ! "$SONAR_HOST_URL_TRIMMED" =~ ^https?:// ]]; then
-            echo "⚠️  WARNING: SONAR_HOST_URL missing protocol, adding https://"
-            SONAR_HOST_URL_TRIMMED="https://${SONAR_HOST_URL_TRIMMED}"
-          fi
-          
-          # Remove trailing slash
-          SONAR_HOST_URL_TRIMMED="${SONAR_HOST_URL_TRIMMED%/}"
-          
-          echo "🔍 Using SonarQube URL from GitHub secrets: ${SONAR_HOST_URL_TRIMMED}"
-          echo "🔑 Using SonarQube token from GitHub secrets: [HIDDEN]"
-          
-          # Test connectivity before running scan
-          echo "🔗 Testing connectivity to SonarQube server..."
-          if ! curl -s --max-time 10 -f "${SONAR_HOST_URL_TRIMMED}/api/system/status" > /dev/null 2>&1; then
-            echo "⚠️  WARNING: Cannot reach SonarQube server at ${SONAR_HOST_URL_TRIMMED}"
-            echo "⚠️  This may be due to network restrictions or server unavailability."
-            echo "⚠️  Skipping SonarQube scan. Creating empty report."
-            echo "[]" > sonar_issues.json
-            exit 0
-          fi
-          
-          echo "✅ SonarQube server is reachable"
-          
-          # Run sonar-scanner with explicit parameters (override any sonar-project.properties settings)
           sonar-scanner \
             -Dsonar.host.url="${SONAR_HOST_URL_TRIMMED}" \
-            -Dsonar.token="${SONAR_TOKEN_TRIMMED}" || {
-              echo "⚠️  WARNING: SonarQube scan failed. Creating empty report."
-              echo "[]" > sonar_issues.json
-              exit 0
-            }
-
-      - name: Wait for SonarQube analysis to complete
-        continue-on-error: true
-        env:
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: |
-          # Trim whitespace from secrets
-          SONAR_HOST_URL_TRIMMED=$(echo -n "$SONAR_HOST_URL" | tr -d '\r\n' | xargs)
-          SONAR_TOKEN_TRIMMED=$(echo -n "$SONAR_TOKEN" | tr -d '\r\n' | xargs)
-          [[ ! "$SONAR_HOST_URL_TRIMMED" =~ ^https?:// ]] && SONAR_HOST_URL_TRIMMED="https://${SONAR_HOST_URL_TRIMMED}"
-          SONAR_HOST_URL_TRIMMED="${SONAR_HOST_URL_TRIMMED%/}"
-          
-          REPORT_TASK_FILE=".scannerwork/report-task.txt"
-          if [ ! -f "$REPORT_TASK_FILE" ]; then
-            echo "⚠️  No report-task.txt found (scan may have been skipped). Skipping wait."
-            exit 0
-          fi
-          
-          CE_TASK_ID=$(grep 'ceTaskId=' "$REPORT_TASK_FILE" | cut -d'=' -f2-)
-          if [ -z "$CE_TASK_ID" ]; then
-            echo "⚠️  Could not get ceTaskId. Skipping wait."
-            exit 0
-          fi
-          
-          echo "⏳ Waiting for SonarQube to process analysis (taskId: ${CE_TASK_ID})..."
-          MAX_WAIT=900
-          POLL_INTERVAL=10
-          ELAPSED=0
-          while [ $ELAPSED -lt $MAX_WAIT ]; do
-            STATUS=$(curl -s -u "${SONAR_TOKEN_TRIMMED}:" \
-              "${SONAR_HOST_URL_TRIMMED}/api/ce/task?id=${CE_TASK_ID}" | jq -r '.task.status // "UNKNOWN"')
-            echo "   Status: $STATUS (${ELAPSED}s)"
-            case "$STATUS" in
-              SUCCESS)
-                echo "✅ SonarQube analysis processing complete."
-                exit 0
-                ;;
-              FAILED|CANCELED|ERROR)
-                echo "⚠️  SonarQube task ended with status: $STATUS"
-                exit 0
-                ;;
-              *)
-                sleep $POLL_INTERVAL
-                ELAPSED=$((ELAPSED + POLL_INTERVAL))
-                ;;
-            esac
-          done
-          echo "⚠️  Timeout waiting for SonarQube analysis (${MAX_WAIT}s). Proceeding anyway."
+            -Dsonar.token="${SONAR_TOKEN_TRIMMED}"
 
       - name: Fetch SonarQube Issues (using GitHub secrets)
-        continue-on-error: true
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -151,119 +56,40 @@ jobs:
           # Trim whitespace from secrets to avoid newline issues
           SONAR_HOST_URL_TRIMMED=$(echo -n "$SONAR_HOST_URL" | tr -d '\r\n' | xargs)
           SONAR_TOKEN_TRIMMED=$(echo -n "$SONAR_TOKEN" | tr -d '\r\n' | xargs)
-          
-          # Check if secrets are set
-          if [ -z "$SONAR_HOST_URL_TRIMMED" ] || [ -z "$SONAR_TOKEN_TRIMMED" ]; then
-            echo "⚠️  WARNING: SonarQube secrets not configured. Creating empty report."
-            echo '{"issues": [], "total": 0, "components": []}' > sonar_issues.json
-            exit 0
-          fi
-          
-          # Ensure URL has protocol
-          if [[ ! "$SONAR_HOST_URL_TRIMMED" =~ ^https?:// ]]; then
-            echo "⚠️  WARNING: SONAR_HOST_URL missing protocol, adding https://"
-            SONAR_HOST_URL_TRIMMED="https://${SONAR_HOST_URL_TRIMMED}"
-          fi
-          
-          # Remove trailing slash
-          SONAR_HOST_URL_TRIMMED="${SONAR_HOST_URL_TRIMMED%/}"
-          
-          # Get project key from properties file (only project key, not URL/token)
-          SONAR_PROJECT_KEY=$(grep '^sonar.projectKey=' sonar-project.properties 2>/dev/null | cut -d'=' -f2- | tr -d '"' | tr -d "'" | xargs)
+          SONAR_PROJECT_KEY=$(grep '^sonar.projectKey=' sonar-project.properties | cut -d'=' -f2-)
 
-          if [ -z "$SONAR_PROJECT_KEY" ]; then
-            echo "⚠️  WARNING: sonar.projectKey not found in sonar-project.properties. Creating empty report."
-            echo '{"issues": [], "total": 0, "components": []}' > sonar_issues.json
-            exit 0
-          fi
+          echo "HOST: $SONAR_HOST_URL_TRIMMED"
+          echo "PROJECT: $SONAR_PROJECT_KEY"
 
-          echo "🔍 Using SonarQube URL from GitHub secrets: ${SONAR_HOST_URL_TRIMMED}"
-          echo "📋 Project Key: ${SONAR_PROJECT_KEY}"
-          echo "🔑 Using SonarQube token from GitHub secrets: [HIDDEN]"
-
-          # Paginate to fetch ALL issues (API returns max 500 per page; total can be 4000+)
-          PS=500
-          P=1
-          echo "⏳ Fetching SonarQube issues (paginated, ps=${PS})..."
-
-          while true; do
-            PAGE_FILE="sonar_page_${P}.json"
-            if ! curl -s --max-time 60 -u "${SONAR_TOKEN_TRIMMED}:" \
-              "${SONAR_HOST_URL_TRIMMED}/api/issues/search?componentKeys=${SONAR_PROJECT_KEY}&ps=${PS}&p=${P}" > "$PAGE_FILE"; then
-              echo "⚠️  Failed to fetch page ${P}. Stopping pagination."
-              break
-            fi
-            TOTAL=$(jq -r '.total // 0' "$PAGE_FILE")
-            COUNT=$(jq -r '.issues | length' "$PAGE_FILE")
-            if [ "$P" -eq 1 ]; then
-              echo "   Total issues on server: ${TOTAL}"
-            fi
-            echo "   Page ${P}: ${COUNT} issues"
-            if [ "$COUNT" -eq 0 ]; then
-              rm -f "$PAGE_FILE"
-              break
-            fi
-            # Last page if we got fewer than PS issues
-            if [ "$COUNT" -lt "$PS" ]; then
-              P=$((P + 1))
-              break
-            fi
-            P=$((P + 1))
-          done
-
-          # Merge all page files into one (issues concatenated, components deduped by key)
-          if ls sonar_page_*.json 1>/dev/null 2>&1; then
-            if ! jq -s '{ total: (.[0].total // 0), issues: (map(.issues) | add), components: (map(.components) | add | unique_by(.key)) }' sonar_page_*.json > sonar_issues.json; then
-              echo "⚠️  Failed to merge SonarQube pages. Using empty report."
-              echo '{"issues": [], "total": 0, "components": []}' > sonar_issues.json
-            fi
-            rm -f sonar_page_*.json
-          else
-            echo '{"issues": [], "total": 0, "components": []}' > sonar_issues.json
-          fi
-
+          curl -s -u "${SONAR_TOKEN_TRIMMED}:" \
+            "$SONAR_HOST_URL_TRIMMED/api/issues/search?componentKeys=$SONAR_PROJECT_KEY&ps=500" > sonar_issues.json
           echo "Sonar issues JSON (total, count):"
-          jq '.total, (.issues | length)' sonar_issues.json
+          jq '.total, .issues | length' sonar_issues.json || true
+          # Save for curl commands in PR comments
+          echo "$SONAR_HOST_URL_TRIMMED" > sonar_host_url.txt
+          echo "$SONAR_PROJECT_KEY" > sonar_project_key.txt
 
-      # --------- Bandit Steps (Security) ----------
-      - name: Install Bandit
+      # --------- Bandit Steps ----------
+      - name: Run Bandit Scan
         run: |
           pip install bandit
+          bandit -r . -f json -o bandit-report.json || true
 
-      - name: Run Bandit
-        run: bandit -r . -f json -o bandit-report.json || true
-
-      # --------- Trivy Steps (Config) ----------
+      # --------- Trivy Steps ----------
       - name: Install Trivy
         run: |
+          sudo apt-get update
+          sudo apt-get install -y wget apt-transport-https gnupg lsb-release
           wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | sudo apt-key add -
           echo "deb https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/trivy.list
-          sudo apt-get update && sudo apt-get install -y trivy
+          sudo apt-get update
+          sudo apt-get install -y trivy
 
       - name: Run Trivy Dockerfile Scan
         run: |
-          set -e
-          DOCKERFILES=$(find . -type f -name 'Dockerfile')
-      
-          if [ -z "$DOCKERFILES" ]; then
-            # valid empty Trivy result structure
-            echo '{"Results":[]}' > trivy-report.json
-            echo "No Dockerfile found, skipping Trivy scan"
-            exit 0
-          fi
-      
-          # Start with empty Trivy-style structure
-          echo '{"Results":[]}' > trivy-report.json
-      
-          for file in $DOCKERFILES; do
-            echo "Scanning $file with Trivy"
-            trivy config --severity HIGH,CRITICAL --format json --output trivy-tmp.json "$file" || true
-            # Merge Results arrays from both JSON files
-            jq -s '{Results: (.[0].Results + .[1].Results)}' trivy-report.json trivy-tmp.json > trivy-merged.json
-            mv trivy-merged.json trivy-report.json
-          done
+          trivy config --severity HIGH,CRITICAL --format json --output trivy-report.json Dockerfile || true
 
-      # --------- Hadolint Steps (Dockerfile Lint) ----------
+      # --------- Hadolint Steps ----------
       - name: Install Hadolint
         run: |
           wget -O hadolint https://github.com/hadolint/hadolint/releases/latest/download/hadolint-Linux-x86_64
@@ -271,34 +97,8 @@ jobs:
           sudo mv hadolint /usr/local/bin/hadolint
 
       - name: Run Hadolint Scan
-        id: hadolintscan
         run: |
-          set -e
-          DOCKERFILES=$(find . -type f -name 'Dockerfile')
-      
-          if [ -z "$DOCKERFILES" ]; then
-            echo "[]" > hadolint-report.json
-            echo "No Dockerfile found, skipping Hadolint scan"
-            exit 0
-          fi
-      
-          echo "[]" > hadolint-report.json
-      
-          for file in $DOCKERFILES; do
-            echo "Scanning $file with Hadolint"
-            hadolint --format json "$file" > hadolint-tmp.json || true
-            jq -s 'add' hadolint-report.json hadolint-tmp.json > hadolint-merged.json
-            mv hadolint-merged.json hadolint-report.json
-          done
-      
-          HADOLINT_ISSUES=$(jq 'length' hadolint-report.json 2>/dev/null || echo 0)
-          echo "hadolint_issues=$HADOLINT_ISSUES" >> "$GITHUB_OUTPUT"
-          
-          if [ "$HADOLINT_ISSUES" -eq 0 ]; then
-            echo "✅ No Hadolint issues found"
-          else
-            echo "⚠️  Found $HADOLINT_ISSUES Hadolint issues"
-          fi
+          hadolint --format json Dockerfile > hadolint-report.json || true
 
       # --------- Terraform + Checkov Steps ----------
       - name: Check if Terraform folder exists
@@ -352,112 +152,84 @@ jobs:
         run: checkov -f tfplan.json --repo-root-for-plan-enrichment . -o json > checkov-report.json || true
         working-directory: Terraform
 
-      # --------- Report Generation (Always Run) ----------
-
+      # --------- Format Report ----------
       - name: Format Reports
-        if: always() # Ensure report is generated even if pipeline "Failed"
         run: |
-          echo "# Security Scan Report" > report.md
+          echo "## Security Summary" > report.md
           echo "" >> report.md
 
-          # Initialize variables with default 0 to handle cases where report files might not exist
-          SONAR_FAILED=$(jq '.issues | length' sonar_issues.json 2>/dev/null || echo "0")
-          CHECKOV_FAILED=$(jq '.results.failed_checks | length' Terraform/checkov-report.json 2>/dev/null || echo "0")
-          BANDIT_FAILED=$(jq '.results | length' bandit-report.json 2>/dev/null || echo "0")
-          TRIVY_FAILED=$(jq '[.Results[]?.Misconfigurations[]?] | length' trivy-report.json 2>/dev/null || echo "0")
-          HADOLINT_FAILED=$(jq '. | length' hadolint-report.json 2>/dev/null || echo "0")
+          CHECKOV_JSON="Terraform/checkov-report.json"
+          if [ -d "Terraform" ] && [ -f "$CHECKOV_JSON" ]; then
+            CHECKOV_FAILED=$(jq '.summary.failed' "$CHECKOV_JSON" 2>/dev/null || echo "0")
+            CHECKOV_HIGH=$(jq '[.results.failed_checks[]? | select((.severity // .check_class | ascii_upcase) | test("HIGH|CRITICAL"))] | length' "$CHECKOV_JSON" 2>/dev/null || echo "0")
+            CHECKOV_MEDIUM=$(jq '[.results.failed_checks[]? | select((.severity // .check_class | ascii_upcase) | test("MEDIUM"))] | length' "$CHECKOV_JSON" 2>/dev/null || echo "0")
+            CHECKOV_LOW=$(jq '[.results.failed_checks[]? | select((.severity // .check_class | ascii_upcase) | test("LOW|INFO"))] | length' "$CHECKOV_JSON" 2>/dev/null || echo "0")
+            [ "$CHECKOV_HIGH" = "0" ] && [ "$CHECKOV_MEDIUM" = "0" ] && [ "$CHECKOV_LOW" = "0" ] && [ "$CHECKOV_FAILED" != "0" ] && CHECKOV_MEDIUM=$CHECKOV_FAILED
+            CHECKOV_SKIP_MESSAGE=""
+          else
+            CHECKOV_FAILED="0"
+            CHECKOV_HIGH="0"
+            CHECKOV_MEDIUM="0"
+            CHECKOV_LOW="0"
+            CHECKOV_SKIP_MESSAGE="⚠️  Skipped: Terraform folder not found"
+          fi
 
-          # Calculate severity breakdowns for each scanner
-          # SonarQube: severity values: BLOCKER, CRITICAL, MAJOR, MINOR, INFO
+          SONAR_FAILED=$(jq '.issues | length' sonar_issues.json 2>/dev/null || echo "0")
           SONAR_HIGH=$(jq '[.issues[] | select(.severity == "BLOCKER" or .severity == "CRITICAL")] | length' sonar_issues.json 2>/dev/null || echo "0")
           SONAR_MEDIUM=$(jq '[.issues[] | select(.severity == "MAJOR")] | length' sonar_issues.json 2>/dev/null || echo "0")
           SONAR_LOW=$(jq '[.issues[] | select(.severity == "MINOR" or .severity == "INFO")] | length' sonar_issues.json 2>/dev/null || echo "0")
-          
-          # Checkov: severity field or check_class (Checkov severity mapping)
-          # Checkov may have .severity field or we need to infer from check_class
-          # Try severity field first
-          CHECKOV_HIGH=$(jq '[.results.failed_checks[]? | select((.severity // "") | ascii_upcase | test("HIGH|CRITICAL"))] | length' Terraform/checkov-report.json 2>/dev/null || echo "0")
-          CHECKOV_MEDIUM=$(jq '[.results.failed_checks[]? | select((.severity // "") | ascii_upcase | test("MEDIUM"))] | length' Terraform/checkov-report.json 2>/dev/null || echo "0")
-          CHECKOV_LOW=$(jq '[.results.failed_checks[]? | select((.severity // "") | ascii_upcase | test("LOW|INFO"))] | length' Terraform/checkov-report.json 2>/dev/null || echo "0")
-          # If no severity mapping found, default all to medium (common for Checkov)
-          # This handles cases where Checkov doesn't provide explicit severity
-          if [ "$CHECKOV_HIGH" = "0" ] && [ "$CHECKOV_MEDIUM" = "0" ] && [ "$CHECKOV_LOW" = "0" ] && [ "$CHECKOV_FAILED" != "0" ]; then
-            CHECKOV_MEDIUM=$CHECKOV_FAILED
-          fi
-          
-          # Bandit: issue_severity values: HIGH, MEDIUM, LOW
+
+          BANDIT_FAILED=$(jq '.results | length' bandit-report.json 2>/dev/null || echo "0")
           BANDIT_HIGH=$(jq '[.results[] | select(.issue_severity == "HIGH")] | length' bandit-report.json 2>/dev/null || echo "0")
           BANDIT_MEDIUM=$(jq '[.results[] | select(.issue_severity == "MEDIUM")] | length' bandit-report.json 2>/dev/null || echo "0")
           BANDIT_LOW=$(jq '[.results[] | select(.issue_severity == "LOW")] | length' bandit-report.json 2>/dev/null || echo "0")
-          
-          # Trivy: Severity values: CRITICAL, HIGH, MEDIUM, LOW
+
+          TRIVY_FAILED=$(jq '[.Results[]?.Misconfigurations[]?] | length' trivy-report.json 2>/dev/null || echo "0")
           TRIVY_HIGH=$(jq '[.Results[]?.Misconfigurations[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL")] | length' trivy-report.json 2>/dev/null || echo "0")
           TRIVY_MEDIUM=$(jq '[.Results[]?.Misconfigurations[]? | select(.Severity == "MEDIUM")] | length' trivy-report.json 2>/dev/null || echo "0")
           TRIVY_LOW=$(jq '[.Results[]?.Misconfigurations[]? | select(.Severity == "LOW")] | length' trivy-report.json 2>/dev/null || echo "0")
-          
-          # Hadolint: level values: error, warning, info, style
+
+          HADOLINT_FAILED=$(jq 'length' hadolint-report.json 2>/dev/null || echo "0")
           HADOLINT_HIGH=$(jq '[.[] | select(.level == "error")] | length' hadolint-report.json 2>/dev/null || echo "0")
           HADOLINT_MEDIUM=$(jq '[.[] | select(.level == "warning")] | length' hadolint-report.json 2>/dev/null || echo "0")
           HADOLINT_LOW=$(jq '[.[] | select(.level == "info" or .level == "style")] | length' hadolint-report.json 2>/dev/null || echo "0")
 
-          # Calculate total issues
           TOTAL_ISSUES=$((SONAR_FAILED + CHECKOV_FAILED + BANDIT_FAILED + TRIVY_FAILED + HADOLINT_FAILED))
           TOTAL_HIGH=$((SONAR_HIGH + CHECKOV_HIGH + BANDIT_HIGH + TRIVY_HIGH + HADOLINT_HIGH))
           TOTAL_MEDIUM=$((SONAR_MEDIUM + CHECKOV_MEDIUM + BANDIT_MEDIUM + TRIVY_MEDIUM + HADOLINT_MEDIUM))
           TOTAL_LOW=$((SONAR_LOW + CHECKOV_LOW + BANDIT_LOW + TRIVY_LOW + HADOLINT_LOW))
-          
-          # Extract S3 path variables
-          GITHUB_USERNAME=$(echo "${{ github.repository }}" | cut -d'/' -f1)
-          GITHUB_REPO=$(echo "${{ github.repository }}" | cut -d'/' -f2)
-          BRANCH_NAME="${{ github.head_ref || github.ref_name }}"
-          COMMIT_ID="${{ github.event.pull_request.head.sha || github.sha }}"
-          S3_BUCKET="aivar-githubactions-reports"
-          S3_BASE_PATH="security-reports/${GITHUB_USERNAME}/${GITHUB_REPO}/${BRANCH_NAME}/"
-          S3_REPORT_URL="https://${S3_BUCKET}.s3.ap-south-1.amazonaws.com/${S3_BASE_PATH}${COMMIT_ID}-report.md"
-          
+
           {
-            echo "## Security Summary"
-            echo "🔴 Total Issues Found: $TOTAL_ISSUES"
-            echo "        🔴 High: $TOTAL_HIGH"
-            echo "        🟠 Medium: $TOTAL_MEDIUM"
-            echo "        🟡 Low: $TOTAL_LOW"
+            echo "**Total Issues Found:** $TOTAL_ISSUES"
             echo ""
-            echo "🔍 SonarQube (Code Quality): $SONAR_FAILED"
-            echo "        High: $SONAR_HIGH"
-            echo "        Medium: $SONAR_MEDIUM"
-            echo "        Low: $SONAR_LOW"
+            echo "        🔴 **High:** $TOTAL_HIGH"
+            echo "        🟠 **Medium:** $TOTAL_MEDIUM"
+            echo "        🟡 **Low:** $TOTAL_LOW"
             echo ""
-            echo "☁️ Checkov (Terraform): $CHECKOV_FAILED"
-            echo "        High: $CHECKOV_HIGH"
-            echo "        Medium: $CHECKOV_MEDIUM"
-            echo "        Low: $CHECKOV_LOW"
+            echo "🔍 **SonarQube (Code Quality):** $SONAR_FAILED"
+            echo "        High: $SONAR_HIGH | Medium: $SONAR_MEDIUM | Low: $SONAR_LOW"
             echo ""
-            echo "🐍 Bandit (Python): $BANDIT_FAILED"
-            echo "        High: $BANDIT_HIGH"
-            echo "        Medium: $BANDIT_MEDIUM"
-            echo "        Low: $BANDIT_LOW"
+            echo "☁️ **Checkov (Terraform):** $CHECKOV_FAILED"
+            if [ -n "$CHECKOV_SKIP_MESSAGE" ]; then
+              echo "   $CHECKOV_SKIP_MESSAGE"
+            else
+              echo "        High: $CHECKOV_HIGH | Medium: $CHECKOV_MEDIUM | Low: $CHECKOV_LOW"
+            fi
             echo ""
-            echo "🐳 Trivy (Dockerfile): $TRIVY_FAILED"
-            echo "        High: $TRIVY_HIGH"
-            echo "        Medium: $TRIVY_MEDIUM"
-            echo "        Low: $TRIVY_LOW"
+            echo "🐍 **Bandit (Python):** $BANDIT_FAILED"
+            echo "        High: $BANDIT_HIGH | Medium: $BANDIT_MEDIUM | Low: $BANDIT_LOW"
             echo ""
-            echo "🔍 Hadolint (Dockerfile): $HADOLINT_FAILED"
-            echo "        High: $HADOLINT_HIGH"
-            echo "        Medium: $HADOLINT_MEDIUM"
-            echo "        Low: $HADOLINT_LOW"
+            echo "🐳 **Trivy (Dockerfile):** $TRIVY_FAILED"
+            echo "        High: $TRIVY_HIGH | Medium: $TRIVY_MEDIUM | Low: $TRIVY_LOW"
             echo ""
-            
+            echo "🐋 **Hadolint (Dockerfile):** $HADOLINT_FAILED"
+            echo "        High: $HADOLINT_HIGH | Medium: $HADOLINT_MEDIUM | Low: $HADOLINT_LOW"
+            echo ""
             if [ "$TOTAL_ISSUES" -eq 0 ]; then
               echo ":white_check_mark: Everything looks secure. Great job! 🔐"
             else
-              echo "⚠️ **Every 🔴 is a risk bomb. Defuse before you MERGE!**"
+              echo "⚠️ Every 🔴 is a risk bomb. Defuse before you MERGE!"
             fi
-            echo ""
-            echo "### 📦 Full Report Archive"
-            echo "**S3 Bucket:** [\`${S3_BUCKET}\`](https://s3.console.aws.amazon.com/s3/buckets/${S3_BUCKET}?prefix=${S3_BASE_PATH})"
-            echo ""
-            echo "**Direct Report Link:** [View in S3](${S3_REPORT_URL})"
             echo ""
             echo "---"
             echo ""
@@ -466,201 +238,184 @@ jobs:
           export REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
           export BRANCH="${GITHUB_HEAD_REF:-$(git rev-parse --abbrev-ref HEAD)}"
 
-          # ========== SONARQUBE REPORT ==========
-          echo "## 🔍 SonarQube Report (Code Quality)" >> report.md
+          # ---------- Checkov ----------
+          echo "## :cloud: Checkov Terraform Scan Detailed Report" >> report.md
           echo "" >> report.md
-          if [ -f sonar_issues.json ]; then
-            SONAR_ISSUES_COUNT=$(jq '.issues | length' sonar_issues.json 2>/dev/null || echo "0")
-            if [ "$SONAR_ISSUES_COUNT" -gt 0 ]; then
+          if [ ! -d "Terraform" ]; then
+            echo ":information_source: **Terraform folder not found in this repository. Checkov scan was skipped.**" >> report.md
+          elif [ -f "$CHECKOV_JSON" ]; then
+            FAILED=$(jq '.results.failed_checks | length' "$CHECKOV_JSON" 2>/dev/null || echo "0")
+            if [ "$FAILED" -gt 0 ]; then
               jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
-                . as $root
-                | .issues[]
-                | . as $i
-                | ($root.components[] | select(.key == $i.component)) as $c
-                |
-                "**Severity:** " + ($i.severity // "N/A") +
-                "\n**Type:** " + ($i.type // "N/A") +
-                "\n**File:** " + ($c.path // "unknown") +
-                "\n**Line:** " + (($i.line | tostring) // "?") +
-                "\n**Message:** " + ($i.message // "N/A") +
-                "\n**Link:** [" + ($c.path // "unknown") + "](" + $repo_url + "/blob/" + $branch + "/" + ($c.path // "") + "#L" + (($i.line | tostring) // "") + ")\n" +
-                "\n---\n"
-              ' sonar_issues.json >> report.md
+                .results.failed_checks[]? |
+                "- **" + (.check_id // "N/A") + ": " + (.check_name // "N/A") + "**\n" +
+                (
+                  if (.file_path // "") != "" and
+                     ((.file_line_range | type) == "array" and (.file_line_range | length) > 0)
+                  then
+                    "  - **Location:** [`" + (.file_path | ltrimstr("/")) + ":" + ((.file_line_range[0]|tostring) // "?") + "`]" +
+                    "(" + $repo_url + "/blob/" + $branch + "/Terraform/" + ((.file_path | ltrimstr("/") | ltrimstr("Terraform/"))) + "#L" + ((.file_line_range[0]|tostring) // "") + ")\n"
+                  elif .resource_address then
+                    "  - **Resource:** `" + .resource_address + "`\n"
+                  else "" end
+                ) +
+                "  - **Severity:** " + ((.severity // "N/A")) + "\n" +
+                "  - **Guideline:** " + ((.guideline // "N/A")) + "\n" +
+                "  - **Description:** " + ((.description // .check_name // "No description provided.")) + "\n" +
+                "---"
+              ' "$CHECKOV_JSON" >> report.md
             else
-              echo ":white_check_mark: No SonarQube issues found!" >> report.md
+              echo ":white_check_mark: **No failed infrastructure checks found!**" >> report.md
             fi
           else
-            echo ":warning: SonarQube report not generated or found." >> report.md
+            echo ":warning: Checkov report not generated." >> report.md
           fi
           echo "" >> report.md
-
-          # ========== CHECKOV REPORT ==========
-          echo "## ☁️  Checkov Report (Terraform Security)" >> report.md
+          echo "---" >> report.md
           echo "" >> report.md
-          if [ -f Terraform/checkov-report.json ]; then
-            CHECKOV_ISSUES_COUNT=$(jq '.results.failed_checks | length' Terraform/checkov-report.json 2>/dev/null || echo "0")
-            if [ "$CHECKOV_ISSUES_COUNT" -gt 0 ]; then
+
+          # ---------- SonarQube ----------
+          echo "## :snake: SonarQube Detailed Report" >> report.md
+          echo "" >> report.md
+          if [ "$SONAR_FAILED" -gt 0 ]; then
           jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
-                .results.failed_checks[] |
-                (.file_path | ltrimstr("/")) as $file_path |
-                ((.file_line_range[0] | tostring) // "?") as $line_num |
-                "**Check ID:** " + (.check_id // "N/A") + "\n" +
-                "**Check Name:** " + (.check_name // "N/A") + "\n" +
-                "**Severity:** " + (.check_class // "N/A") + "\n" +
-                "**File:** " + $file_path + "\n" +
-                "**Line:** " + $line_num + "\n" +
-                "**Message:** " + (.evaluations[0].value // .guideline // "N/A") + "\n" +
-                "**Link:** [" + $file_path + "](" + $repo_url + "/blob/" + $branch + "/" + $file_path + "#L" + $line_num + ")\n" +
-                "\n---\n"
-              ' Terraform/checkov-report.json >> report.md
+            . as $root
+            | .issues[]
+            | . as $i
+            | ($root.components[] | select(.key == $i.component)) as $c
+            |
+            "- **Severity:** " + ($i.severity // "N/A") +
+            "\n  - **Type:** " + ($i.type // "N/A") +
+            "\n  - **File:** " + ($c.path // "unknown") +
+            "\n  - **Line:** " + (($i.line | tostring) // "?") +
+            "\n  - **Message:** " + ($i.message // "N/A") +
+            "\n  - **Link:** " +
+              ($repo_url + "/blob/" + $branch + "/" + ($c.path // "") + "#L" + (($i.line | tostring) // "")) +
+            "\n---"
+          ' sonar_issues.json >> report.md
           else
-              echo ":white_check_mark: No Checkov issues found!" >> report.md
+            echo ":white_check_mark: **No SonarQube issues found!**" >> report.md
           fi
-          else
-            echo ":warning: Checkov report not generated or found (Terraform folder may not exist)." >> report.md
-          fi
-          echo "" >> report.md
 
-          # ========== BANDIT REPORT ==========
-          echo "## 🐍 Bandit Report (Python Security)" >> report.md
           echo "" >> report.md
-          if [ -f bandit-report.json ]; then
-            BANDIT_ISSUES_COUNT=$(jq '.results | length' bandit-report.json 2>/dev/null || echo "0")
-            if [ "$BANDIT_ISSUES_COUNT" -gt 0 ]; then
+          echo "---" >> report.md
+
+          # ---------- Bandit ----------
+          echo "## :snake: Bandit Detailed Report" >> report.md
+          echo "" >> report.md
+          if [ "$BANDIT_FAILED" -gt 0 ]; then
             jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
               .results[] |
-                (.filename | ltrimstr("/")) as $file_path |
-                ((.line_number | tostring) // "?") as $line_num |
-                "**Issue: " + (.issue_text // "N/A") + "**\n" +
-                "**Line:** " + $line_num + "\n" +
-                "**Severity:** " + (.issue_severity // "N/A") + "\n" +
-                "**Confidence:** " + (.issue_confidence // "N/A") + "\n" +
-                "**Link:** [" + ($file_path // "unknown") + "](" + $repo_url + "/blob/" + $branch + "/" + $file_path + "#L" + $line_num + ")\n" +
-                "\n---\n"
+              .filename as $f |
+              .line_number as $ln |
+              "- **Issue:** " + (.issue_text // "N/A") +
+              "\n  - **File:** " + ($f // "unknown") +
+              "\n  - **Line:** " + (($ln | tostring) // "?") +
+              "\n  - **Severity:** " + (.issue_severity // "N/A") +
+              "\n  - **Confidence:** " + (.issue_confidence // "N/A") +
+              "\n  - **Link:** " +
+                ($repo_url + "/blob/" + $branch + "/" + ($f // "") + "#L" + (($ln | tostring) // "")) +
+              "\n---"
             ' bandit-report.json >> report.md
           else
-              echo ":white_check_mark: No Bandit issues found!" >> report.md
+            echo ":white_check_mark: **No Bandit issues found!**" >> report.md
           fi
-          else
-            echo ":warning: Bandit report not generated or found." >> report.md
-          fi
-          echo "" >> report.md
 
-          # ========== TRIVY REPORT ==========
-          echo "## 🐳 Trivy Report (Dockerfile Security)" >> report.md
           echo "" >> report.md
-          if [ -f trivy-report.json ]; then
-            TRIVY_ISSUES_COUNT=$(jq '[.Results[]?.Misconfigurations[]?] | length' trivy-report.json 2>/dev/null || echo "0")
-            if [ "$TRIVY_ISSUES_COUNT" -gt 0 ]; then
-            jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
-                .Results[]? | .Target as $target |
-                .Misconfigurations[]? |
-                ((.CauseMetadata.StartLine | tostring) // "1") as $line_num |
-                "**ID:** " + (.ID // "N/A") + "\n" +
-                "**Type:** " + (.Type // "Dockerfile Security Check") + "\n" +
-                "**Severity:** " + (.Severity // "N/A") + "\n" +
-                "**Message:** " + (.Message // "N/A") + "\n" +
-                "**Resolution:** " + (.Resolution // "N/A") + "\n" +
-                "**Link:** [Dockerfile](" + $repo_url + "/blob/" + $branch + "/Dockerfile#L" + $line_num + ")\n" +
-                "\n---\n"
-              ' trivy-report.json >> report.md
-          else
-              echo ":white_check_mark: No Trivy issues found!" >> report.md
-          fi
-          else
-            echo ":warning: Trivy report not generated or found (Dockerfile may not exist)." >> report.md
-          fi
-          echo "" >> report.md
+          echo "---" >> report.md
 
-          # ========== HADOLINT REPORT =========
-          echo "## 🔍 Hadolint Report (Dockerfile Linter)" >> report.md
+          # ---------- Hadolint ----------
+          echo "## 🐋 Hadolint Dockerfile Scan Detailed Report" >> report.md
           echo "" >> report.md
-          if [ -f hadolint-report.json ]; then
-            HADOLINT_ISSUES_COUNT=$(jq '. | length' hadolint-report.json 2>/dev/null || echo "0")
-            if [ "$HADOLINT_ISSUES_COUNT" -gt 0 ]; then
+          if [ "$HADOLINT_FAILED" -gt 0 ]; then
             jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
-                .[] |
-                ((.line // 0) | tostring) as $line_num |
-                "**Code:** " + (.code // "N/A") + "\n" +
-                "**Line:** " + $line_num + "\n" +
-                "**Severity:** " + (.level // "N/A") + "\n" +
-                "**Message:** " + (.message // "N/A") + "\n" +
-                "**Link:** [Dockerfile](" + $repo_url + "/blob/" + $branch + "/Dockerfile#L" + $line_num + ")\n" +
-                "\n---\n"
-              ' hadolint-report.json >> report.md
+              .[] |
+              .line as $ln |
+              "- **Line:** " + ($ln|tostring) +
+              "\n  - **Code:** " + (.code // "N/A") +
+              "\n  - **Severity:** " + (.level // "N/A") +
+              "\n  - **Message:** " + (.message // "N/A") +
+              "\n  - **Link:** " +
+                ($repo_url + "/blob/" + $branch + "/Dockerfile#L" + (($ln | tostring) // "")) +
+              "\n---"
+            ' hadolint-report.json >> report.md
           else
-              echo ":white_check_mark: No Hadolint issues found!" >> report.md
-            fi
-          else
-            echo ":warning: Hadolint report not generated or found (Dockerfile may not exist)." >> report.md
+            echo ":white_check_mark: **No Hadolint issues found!**" >> report.md
           fi
+
           echo "" >> report.md
-          
+          echo "---" >> report.md
+
+          # ---------- Trivy ----------
+          echo "## 🐳 Trivy Dockerfile Scan Detailed Report" >> report.md
+          echo "" >> report.md
+          if [ "$TRIVY_FAILED" -gt 0 ]; then
+            jq -r --arg repo_url "$REPO_URL" --arg branch "$BRANCH" '
+              .Results[].Misconfigurations[] | select(.Severity=="HIGH" or .Severity=="CRITICAL") |
+              "- **ID:** " + (.ID // "N/A") +
+              "\n  - **Type:** " + (.Type // "N/A") +
+              "\n  - **Severity:** " + (.Severity // "N/A") +
+              "\n  - **Message:** " + (.Message // "N/A") +
+              "\n  - **Resolution:** " + (.Resolution // "N/A") +
+              "\n  - **Link:** " +
+                ($repo_url + "/blob/" + $branch + "/Dockerfile#L1") +
+              "\n---"
+            ' trivy-report.json >> report.md
+          else
+            echo ":white_check_mark: **No Trivy Dockerfile issues found!**" >> report.md
+          fi
+
+          echo "" >> report.md
           echo "---" >> report.md
           echo "*This report was generated automatically by the Security Scan Pipeline*" >> report.md
 
-      - name: Upload Reports to S3
-        if: always()
+      - name: Upload Report to S3
+        if: github.event_name == 'pull_request'
         continue-on-error: true
         run: |
-          # Extract username and repo name from github.repository (format: owner/repo)
-          GITHUB_USERNAME=$(echo "${{ github.repository }}" | cut -d'/' -f1)
-          GITHUB_REPO=$(echo "${{ github.repository }}" | cut -d'/' -f2)
-          BRANCH_NAME="${{ github.head_ref || github.ref_name }}"
-          COMMIT_ID="${{ github.event.pull_request.head.sha || github.sha }}"
+          # Generate S3 key with repo, branch, PR number, and timestamp
+          REPO_NAME=$(echo "${{ github.repository }}" | tr '/' '-')
+          BRANCH_NAME=$(echo "${{ github.head_ref }}" | tr '/' '-')
+          PR_NUMBER="${{ github.event.pull_request.number }}"
+          TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+          S3_KEY="reports/${REPO_NAME}/${BRANCH_NAME}/PR-${PR_NUMBER}-${TIMESTAMP}/report.md"
           
-          # S3 path structure: security-reports/{username}/{repo_name}/{branch}/
-          S3_BASE_PATH="security-reports/${GITHUB_USERNAME}/${GITHUB_REPO}/${BRANCH_NAME}/"
-          
-          # Upload single report with commit ID in filename
-          S3_BUCKET="aivar-githubactions-reports"
-          aws s3 cp report.md s3://${S3_BUCKET}/${S3_BASE_PATH}${COMMIT_ID}-report.md --region ap-south-1
-          echo "Report uploaded to: s3://${S3_BUCKET}/${S3_BASE_PATH}${COMMIT_ID}-report.md"
-          
-          # Set S3 URL as output for use in PR comment
-          S3_REPORT_URL="https://${S3_BUCKET}.s3.ap-south-1.amazonaws.com/${S3_BASE_PATH}${COMMIT_ID}-report.md"
-          echo "S3_REPORT_URL=${S3_REPORT_URL}" >> $GITHUB_ENV
-          echo "✅ S3 Report URL: ${S3_REPORT_URL}"
+          echo "Uploading report.md to S3: s3://aivar-githubactions-report/${S3_KEY}"
+          if aws s3 cp report.md "s3://aivar-githubactions-report/${S3_KEY}" --region us-east-1; then
+            # Generate S3 URL and save to environment variable for use in truncation notice
+            S3_URL="https://aivar-githubactions-report.s3.us-east-1.amazonaws.com/${S3_KEY}"
+            echo "S3_REPORT_URL=${S3_URL}" >> $GITHUB_ENV
+            echo "✅ Successfully uploaded to S3: ${S3_URL}"
+          else
+            echo "⚠️  Failed to upload to S3, continuing without S3 link"
+            echo "S3_REPORT_URL=" >> $GITHUB_ENV
+          fi
 
       - name: Prepare findings JSON for batched PR comments
-        if: always() && github.event_name == 'pull_request'
         run: |
           echo "Collecting all findings into a single JSON file for batching..."
           
           # Initialize empty arrays for each tool
           echo "[]" > sonar_findings.json
-          echo "[]" > checkov_findings.json
           echo "[]" > bandit_findings.json
           echo "[]" > trivy_findings.json
           echo "[]" > hadolint_findings.json
+          echo "[]" > checkov_findings.json
+
+          CHECKOV_JSON="Terraform/checkov-report.json"
 
           # ---------- SonarQube ----------
           if [ -f sonar_issues.json ]; then
             echo "Processing SonarQube issues..."
-            SONAR_COUNT=$(jq '.issues | length' sonar_issues.json 2>/dev/null || echo "0")
-            if [ "$SONAR_COUNT" -gt 0 ]; then
-              jq '[. as $root | .issues[] | 
-                     . as $issue |
-                     ($root.components[] | select(.key == $issue.component)) as $comp |
+            SONAR_ISSUE_COUNT=$(jq '.issues | length' sonar_issues.json 2>/dev/null || echo "0")
+            if [ "$SONAR_ISSUE_COUNT" -gt 0 ]; then
+              jq '[. as $root | .issues[] as $i |
+                     ($root.components[] | select(.key == $i.component)) as $c |
                      {
-                       path: ($comp.path // "unknown"),
-                       line: ($issue.line // 1),
-                       body: ("🔍 **SonarQube Issue**\n\n**Scanner:** SonarQube\n**Severity:** " + ($issue.severity // "N/A") + "\n**Type:** " + ($issue.type // "N/A") + "\n**Message:** " + ($issue.message // "N/A"))
-                     } | select(.path != "" and .path != "unknown" and .line > 0)]' sonar_issues.json > sonar_findings.json 2>/dev/null || echo "[]" > sonar_findings.json
-            fi
-          fi
-
-          # ---------- Checkov ----------
-          if [ -f Terraform/checkov-report.json ]; then
-            echo "Processing Checkov issues..."
-            CHECKOV_COUNT=$(jq '.results.failed_checks | length' Terraform/checkov-report.json 2>/dev/null || echo "0")
-            if [ "$CHECKOV_COUNT" -gt 0 ]; then
-              jq '[.results.failed_checks[] | 
-                     {
-                       path: (.file_path | sub("^Terraform/"; "") | sub("^\\./"; "")),
-                       line: (.file_line_range[0] // 1),
-                       body: ("☁️  **Checkov Security Issue**\n\n**Scanner:** Checkov\n**Check ID:** " + (.check_id // "N/A") + "\n**Check Name:** " + (.check_name // "N/A") + "\n**Severity:** " + (.check_class // "N/A") + "\n**Message:** " + ((.evaluations[0].value // .guideline // "N/A") | tostring))
-                     } | select(.path != "" and .line > 0)]' Terraform/checkov-report.json > checkov_findings.json 2>/dev/null || echo "[]" > checkov_findings.json
+                       path: ($c.path // ""),
+                       line: ($i.line // ($i.textRange.startLine // 1)),
+                       body: ("**SonarQube Issue**\n\n**Scanner:** SonarQube\n**Severity:** " + ($i.severity // "N/A") + "\n**Type:** " + ($i.type // "N/A") + "\n**Message:** " + ($i.message // "N/A"))
+                     } | select(.path != "" and .line > 0)]' sonar_issues.json > sonar_findings.json 2>/dev/null || echo "[]" > sonar_findings.json
             fi
           fi
 
@@ -670,10 +425,11 @@ jobs:
             BANDIT_COUNT=$(jq '.results | length' bandit-report.json 2>/dev/null || echo "0")
             if [ "$BANDIT_COUNT" -gt 0 ]; then
               jq '[.results[] | 
+                     (.filename | sub("^\\./"; "")) as $fp |
                      {
-                       path: (.filename | sub("^\\./"; "")),
+                       path: $fp,
                        line: .line_number,
-                       body: ("🐍 **Bandit Security Issue**\n\n**Scanner:** Bandit\n**Severity:** " + .issue_severity + "\n**Confidence:** " + .issue_confidence + "\n**Issue:** " + .issue_text)
+                       body: ("**Bandit Security Issue**\n\n**Scanner:** Bandit\n**Severity:** " + .issue_severity + "\n**Confidence:** " + .issue_confidence + "\n**Issue:** " + .issue_text)
                      } | select(.path != "" and .line > 0)]' bandit-report.json > bandit_findings.json 2>/dev/null || echo "[]" > bandit_findings.json
             fi
           fi
@@ -689,7 +445,7 @@ jobs:
                      {
                        path: ($t // "Dockerfile"),
                        line: (.CauseMetadata.StartLine // 1),
-                       body: ("🐳 **Trivy Security Issue**\n\n**Scanner:** Trivy\n**Severity:** " + .Severity + "\n**ID:** " + (.ID // "N/A") + "\n**Type:** " + (.Type // "N/A") + "\n**Title:** " + (.Title // "N/A") + "\n**Description:** " + (.Description // "N/A"))
+                       body: ("**Trivy Security Issue**\n\n**Scanner:** Trivy\n**Severity:** " + .Severity + "\n**Type:** " + (.Type // "N/A") + "\n**Message:** " + (.Message // "N/A") + "\n**Resolution:** " + (.Resolution // "N/A"))
                      }]' trivy-report.json > trivy_findings.json 2>/dev/null || echo "[]" > trivy_findings.json
             fi
           fi
@@ -700,16 +456,32 @@ jobs:
             HADOLINT_COUNT=$(jq 'length' hadolint-report.json 2>/dev/null || echo "0")
             if [ "$HADOLINT_COUNT" -gt 0 ]; then
               jq '[.[] | 
+                     (.code // "") as $code |
                      {
                        path: "Dockerfile",
                        line: .line,
-                       body: ("🐋 **Hadolint Issue**\n\n**Scanner:** Hadolint\n**Level:** " + .level + "\n**Code:** " + .code + "\n**Message:** " + .message)
+                       body: ("**Hadolint Issue**\n\n**Scanner:** Hadolint\n**Level:** " + .level + "\n**Code:** " + ($code // "N/A") + "\n**Message:** " + .message +
+                         (if $code != "" then "\n\n*Rule: https://github.com/hadolint/hadolint/wiki/" + $code + "*" else "" end))
                      } | select(.line > 0)]' hadolint-report.json > hadolint_findings.json 2>/dev/null || echo "[]" > hadolint_findings.json
             fi
           fi
 
-          # Merge all findings into one array (order: SonarQube, Checkov, Bandit, Trivy, Hadolint)
-          jq -s 'add' sonar_findings.json checkov_findings.json bandit_findings.json trivy_findings.json hadolint_findings.json > all_findings.json
+          # ---------- Checkov ----------
+          if [ -f "$CHECKOV_JSON" ]; then
+            echo "Processing Checkov issues..."
+            if jq -e '.results.failed_checks and (.results.failed_checks|length>0)' "$CHECKOV_JSON" >/dev/null 2>&1; then
+              jq '[.results.failed_checks[] |
+                     (.check_id // "") as $cid |
+                     {
+                       path: ("Terraform/" + (.file_path | ltrimstr("/") | ltrimstr("Terraform/"))),
+                       line: (if (.file_line_range | type) == "array" and (.file_line_range | length) > 0 then .file_line_range[0] else 1 end),
+                       body: ("**Checkov Security Issue**\n\n**Scanner:** Checkov\n**Check ID:** " + ($cid // "N/A") + "\n**Check Name:** " + (.check_name // "N/A") + "\n**Severity:** " + (.check_class // "N/A") + "\n**Message:** " + ((.guideline // .description // "N/A") | tostring))
+                     } | select(.path != "" and .line > 0)]' "$CHECKOV_JSON" > checkov_findings.json 2>/dev/null || echo "[]" > checkov_findings.json
+            fi
+          fi
+
+          # Merge all findings into one array using add (order: checkov, sonar, bandit, hadolint, trivy)
+          jq -s 'add' checkov_findings.json sonar_findings.json bandit_findings.json hadolint_findings.json trivy_findings.json > all_findings.json
           
           # Verify the output is a valid array
           if ! jq -e 'type == "array"' all_findings.json > /dev/null 2>&1; then
@@ -720,12 +492,17 @@ jobs:
           TOTAL_FINDINGS=$(jq 'length' all_findings.json 2>/dev/null || echo "0")
           echo "Total findings collected: $TOTAL_FINDINGS"
           
+          # Debug: Show first finding if any
+          if [ "$TOTAL_FINDINGS" -gt 0 ]; then
+            echo "Sample finding:"
+            jq '.[0]' all_findings.json || true
+          fi
+          
           # Cleanup temporary files
-          rm -f sonar_findings.json checkov_findings.json bandit_findings.json trivy_findings.json hadolint_findings.json
+          rm -f sonar_findings.json bandit_findings.json trivy_findings.json hadolint_findings.json checkov_findings.json
 
-      - name: Post inline review comments with optimized batching
-        if: always() && github.event_name == 'pull_request'
-        continue-on-error: true
+      - name: Post inline review comments with batching and retry
+        if: github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -741,6 +518,7 @@ jobs:
             let findingsData;
             try {
               const fileContent = fs.readFileSync('all_findings.json', 'utf8');
+              console.log('📄 File content preview:', fileContent.substring(0, 200));
               findingsData = JSON.parse(fileContent);
             } catch (err) {
               console.error('❌ Error reading or parsing all_findings.json:', err.message);
@@ -752,6 +530,7 @@ jobs:
             if (Array.isArray(findingsData)) {
               findings = findingsData;
             } else if (findingsData && typeof findingsData === 'object') {
+              console.log('⚠️  findings is an object, trying to extract array...');
               findings = findingsData.findings || findingsData.results || [];
             } else {
               console.error('❌ Invalid findings data type:', typeof findingsData);
@@ -762,49 +541,6 @@ jobs:
 
             if (findings.length === 0) {
               console.log('✅ No findings to post as comments');
-              return;
-            }
-
-            // ✅ COUNT TOTAL ISSUES FROM REPORT FILES
-            const MAX_ISSUES = 100;
-            let totalIssues = 0;
-            
-            try {
-              if (fs.existsSync('sonar_issues.json')) {
-                const sonar = JSON.parse(fs.readFileSync('sonar_issues.json', 'utf8'));
-                totalIssues += sonar.issues?.length || 0;
-              }
-              
-              if (fs.existsSync('bandit-report.json')) {
-                const bandit = JSON.parse(fs.readFileSync('bandit-report.json', 'utf8'));
-                totalIssues += bandit.results?.length || 0;
-              }
-              
-              if (fs.existsSync('trivy-report.json')) {
-                const trivy = JSON.parse(fs.readFileSync('trivy-report.json', 'utf8'));
-                const trivyIssues = trivy.Results?.flatMap(r => r.Misconfigurations || []) || [];
-                totalIssues += trivyIssues.length;
-              }
-              
-              if (fs.existsSync('hadolint-report.json')) {
-                const hadolint = JSON.parse(fs.readFileSync('hadolint-report.json', 'utf8'));
-                totalIssues += Array.isArray(hadolint) ? hadolint.length : 0;
-              }
-              
-              if (fs.existsSync('Terraform/checkov-report.json')) {
-                const checkov = JSON.parse(fs.readFileSync('Terraform/checkov-report.json', 'utf8'));
-                totalIssues += checkov.results?.failed_checks?.length || 0;
-              }
-            } catch (err) {
-              console.warn('Error counting issues:', err.message);
-            }
-            
-            console.log(`🔢 Total issues found: ${totalIssues}`);
-            
-            // ✅ SKIP INLINE COMMENTS IF ISSUES > 100
-            if (totalIssues > MAX_ISSUES) {
-              console.log(`⚠️  Total issues (${totalIssues}) exceed threshold (${MAX_ISSUES}). Skipping inline comments to avoid rate limits.`);
-              console.log(`📝 Full report with all findings is available in the PR summary comment and S3.`);
               return;
             }
 
@@ -841,21 +577,25 @@ jobs:
                 // Parse the patch to find which lines are in the diff
                 if (file.patch) {
                   const lines = file.patch.split('\n');
-                  let newFileLine = 0;
+                  let newFileLine = 0; // Line number in the new file (what we're commenting on)
                   
                   for (const line of lines) {
                     // Parse unified diff format: @@ -old_start,old_count +new_start,new_count @@
                     const hunkMatch = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
                     if (hunkMatch) {
+                      // Reset to the start line of this hunk in the new file
                       newFileLine = parseInt(hunkMatch[3], 10);
                     } else if (line.startsWith('+') && !line.startsWith('+++')) {
+                      // Added or modified line in new file - this is a valid line for comments
                       validLines.add(newFileLine);
                       newFileLine++;
                     } else if (line.startsWith(' ')) {
+                      // Context line (unchanged) - also valid for comments
                       validLines.add(newFileLine);
                       newFileLine++;
                     } else if (line.startsWith('-')) {
-                      // Removed line - don't increment
+                      // Removed line from old file - don't increment new file line number
+                      // Do nothing, don't increment
                     }
                   }
                 }
@@ -863,6 +603,9 @@ jobs:
                 if (validLines.size > 0) {
                   validLinesByFile.set(path, validLines);
                   console.log(`  📄 ${path}: ${validLines.size} valid lines in diff`);
+                } else {
+                  // If file has no patch (binary or empty), we can't validate lines
+                  console.log(`  ⚠️  ${path}: No patch available, will skip validation`);
                 }
               }
             }
@@ -874,6 +617,7 @@ jobs:
             const comments = findings
               .map(f => {
                 if (!f || typeof f !== 'object') {
+                  console.warn('⚠️  Skipping invalid finding:', f);
                   return null;
                 }
                 const path = (f.path || '').replace(/^\.\//, '');
@@ -889,11 +633,13 @@ jobs:
                 if (validLinesByFile.size > 0) {
                   const validLines = validLinesByFile.get(path);
                   if (validLines) {
+                    // File is in diff, check if line is valid
                     if (!validLines.has(line)) {
                       filteredCount++;
-                      return null;
+                      return null; // Line not in diff, skip this comment
                     }
                   }
+                  // If validLines is undefined, file has no patch (binary/empty), skip validation
                 }
                 
                 return {
@@ -916,84 +662,59 @@ jobs:
               return;
             }
 
-            // Optimized batching: balanced chunk size and delays for speed while ensuring ALL comments are posted
-            const chunkSize = 10; // 10 comments per chunk - good balance between speed and rate limit safety
-            const DELAY_BETWEEN_CHUNKS = 10000; // 10 seconds between chunks - reduced for faster execution
-            const INITIAL_RETRY_WAIT = 30000; // 30 seconds initial wait for rate limit retries
-            const MAX_RETRY_WAIT = 120000; // 2 minutes max wait
-            const MAX_RETRY_ATTEMPTS = 8; // More retry attempts
+            // Show sample comment
+            console.log('📋 Sample comment:', JSON.stringify(comments[0], null, 2));
+
+            // Reduce chunk size to avoid rate limits and "line must be part of diff" errors
+            const chunkSize = 20;
             const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-            const postWithRetry = async (fn, description, chunkNumber) => {
-              let wait = INITIAL_RETRY_WAIT;
-              let lastError = null;
-              
-              for (let attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
+            const postWithRetry = async (fn, description) => {
+              let wait = 3000;
+              for (let attempt = 1; attempt <= 5; attempt++) {
                 try {
-                  const result = await fn();
-                  // If we had previous failures, log success
-                  if (attempt > 1) {
-                    console.log(`✅ Successfully posted after ${attempt - 1} retries`);
-                  }
-                  return result;
+                  return await fn();
                 } catch (err) {
-                  lastError = err;
                   const msg = err && err.message ? err.message : String(err);
-                  const isSecondary = msg.toLowerCase().includes('secondary rate limit') ||
-                                      msg.toLowerCase().includes('temporarily blocked');
+                  const isSecondary = msg.toLowerCase().includes('secondary rate limit');
                   const isDiffError = msg.toLowerCase().includes('must be part of the diff') || 
                                      msg.toLowerCase().includes('diff hunk can\'t be blank');
                   const isServerError = err.status === 502 || err.status === 503 || err.status === 504;
                   
-                  console.log(`⚠️  Attempt ${attempt}/${MAX_RETRY_ATTEMPTS} for ${description} failed: ${msg.substring(0, 150)}`);
+                  console.log(`⚠️  Attempt ${attempt} for ${description} failed: ${msg}`);
                   
-                  // Skip if it's a diff validation error
+                  // Skip if it's a diff validation error (line not in diff)
                   if (isDiffError) {
                     console.log(`⚠️  Skipping due to diff validation error - line not in PR diff`);
                     return null;
                   }
                   
-                  // Retry on rate limit or server errors with exponential backoff
-                  if ((isSecondary || isServerError) && attempt < MAX_RETRY_ATTEMPTS) {
-                    console.log(`⏳ ${isSecondary ? 'Rate limit' : 'Server error'} detected, waiting ${Math.floor(wait/1000)}s before retry ${attempt + 1}/${MAX_RETRY_ATTEMPTS}...`);
+                  // Retry on rate limit or server errors
+                  if ((isSecondary || isServerError) && attempt < 5) {
+                    console.log(`⏳ ${isSecondary ? 'Rate limit' : 'Server error'} detected, sleeping ${wait}ms before retry`);
                     await sleep(wait);
-                    // Exponential backoff: 30s, 50s, 70s, 90s, 110s, 120s (max)
-                    wait = Math.min(wait + 20000, MAX_RETRY_WAIT);
+                    wait = Math.min(wait * 2, 90000); // Max 90 seconds
                     continue;
                   }
                   
-                  // If this is the last attempt, wait one more time before giving up
-                  if (attempt === MAX_RETRY_ATTEMPTS && (isSecondary || isServerError)) {
-                    console.log(`⏸️  Final attempt failed. Waiting ${Math.floor(wait/1000)}s before giving up...`);
-                    await sleep(wait);
-                  }
+                  // Final attempt failed or non-retryable error
+                  console.error(`❌ Failed after ${attempt} attempts: ${msg}`);
+                  return null;
                 }
               }
-              
-              console.error(`❌ Failed after ${MAX_RETRY_ATTEMPTS} attempts`);
               return null;
             };
 
-            // Post comments in chunks with aggressive retry logic to ensure ALL are posted
+            // Post comments in smaller chunks with longer delays
             let successCount = 0;
-            let failedChunks = [];
-            
-            // Add initial delay before starting to avoid rate limits
-            console.log('⏸️  Waiting 20 seconds before starting to post comments...');
-            await sleep(20000);
+            let failCount = 0;
             
             for (let i = 0; i < comments.length; i += chunkSize) {
               const chunk = comments.slice(i, i + chunkSize);
               const chunkNumber = Math.floor(i / chunkSize) + 1;
               const totalChunks = Math.ceil(comments.length / chunkSize);
               
-              // Extra delay before first chunk to ensure rate limit window is clear
-              if (chunkNumber === 1) {
-                console.log('⏸️  Additional 10 second delay before first chunk...');
-                await sleep(10000);
-              }
-              
-              console.log(`\n📤 Posting review chunk ${chunkNumber}/${totalChunks} with ${chunk.length} comments`);
+              console.log(`📤 Posting review chunk ${chunkNumber}/${totalChunks} with ${chunk.length} comments`);
               
               const result = await postWithRetry(
                 () => github.rest.pulls.createReview({
@@ -1005,204 +726,287 @@ jobs:
                   comments: chunk,
                 }),
                 `createReview chunk ${chunkNumber}/${totalChunks}`,
-                chunkNumber
               );
               
               if (result) {
                 successCount += chunk.length;
-                console.log(`✅ Successfully posted chunk ${chunkNumber}/${totalChunks} (${chunk.length} comments)`);
+                console.log(`✅ Successfully posted chunk ${chunkNumber}/${totalChunks}`);
               } else {
-                failedChunks.push({ chunkNumber, chunk, startIndex: i });
-                console.log(`❌ Failed to post chunk ${chunkNumber}/${totalChunks} after all retries`);
+                failCount += chunk.length;
+                console.log(`⚠️  Skipped chunk ${chunkNumber}/${totalChunks} due to errors`);
               }
               
-              // Progressive delay between chunks - longer delay after first chunk
+              // Longer delay between chunks to avoid rate limits
               if (i + chunkSize < comments.length) {
-                // Extra long delay after first chunk to avoid rate limits
-                const delay = chunkNumber === 1 ? DELAY_BETWEEN_CHUNKS * 2 : DELAY_BETWEEN_CHUNKS;
-                console.log(`⏸️  Waiting ${Math.floor(delay/1000)}s before next chunk...`);
-                await sleep(delay);
+                await sleep(3000); // Increased from 1000ms to 3000ms
               }
             }
 
-            // Retry failed chunks with extended waits
-            if (failedChunks.length > 0) {
-              console.log(`\n🔄 Retrying ${failedChunks.length} failed chunk(s) with extended waits...`);
-              await sleep(30000); // Wait 30 seconds before retrying failed chunks
-              
-              for (const failedChunk of failedChunks) {
-                const { chunkNumber, chunk, startIndex } = failedChunk;
-                const totalChunks = Math.ceil(comments.length / chunkSize);
-                
-                console.log(`\n🔄 Retrying chunk ${chunkNumber}/${totalChunks} with ${chunk.length} comments...`);
-                
-                const result = await postWithRetry(
-                  () => github.rest.pulls.createReview({
-                    owner,
-                    repo,
-                    pull_number,
-                    commit_id,
-                    event: 'COMMENT',
-                    comments: chunk,
-                  }),
-                  `RETRY createReview chunk ${chunkNumber}/${totalChunks}`,
-                  chunkNumber
-                );
-                
-                if (result) {
-                  successCount += chunk.length;
-                  console.log(`✅ Successfully posted chunk ${chunkNumber}/${totalChunks} on retry`);
-              } else {
-                  console.log(`❌ Chunk ${chunkNumber}/${totalChunks} still failed after retry`);
-              }
-              
-                // Wait between retry attempts
-                if (failedChunks.indexOf(failedChunk) < failedChunks.length - 1) {
-                  await sleep(40000); // 40 seconds between retry attempts
-                }
-              }
-            }
-
-            const failCount = comments.length - successCount;
-            console.log(`\n📊 Final Summary: ${successCount}/${comments.length} comments posted`);
-            if (failCount > 0) {
-              console.log(`⚠️  ${failCount} comments failed to post after all retries`);
-              } else {
-              console.log(`✅ All comments posted successfully!`);
-              }
+            console.log(`\n📊 Summary: ${successCount} comments posted, ${failCount} failed/skipped`);
             console.log('✅ Finished posting inline review comments');
 
-      - name: Post Security Scan Summary to PR (rate-limit aware)
-        if: always() && github.event_name == 'pull_request'
+      - name: Post Security Scan Summary to PR (with update/reuse)
+        if: github.event_name == 'pull_request'
         uses: actions/github-script@v7
+        env:
+          S3_REPORT_URL: ${{ env.S3_REPORT_URL }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const fs = require('fs');
+            
+            // Get S3 URL from environment variable
+            const s3ReportUrl = process.env.S3_REPORT_URL || '';
 
             if (!fs.existsSync('report.md')) {
-              console.log('No report.md found, skipping PR summary comment');
+              console.log('No report.md found, skipping summary comment');
               return;
             }
 
-            const body = fs.readFileSync('report.md', 'utf8');
-            const marker = '<!-- bandit-security-scan-report -->';
-            const GITHUB_COMMENT_LIMIT = 65536;
-            const MAX_ISSUES = 100;  // ✅ Issue threshold
+            const reportBody = fs.readFileSync('report.md', 'utf8');
+            const marker = '<!-- security-scan-full-report -->';
             
-            // ✅ COUNT TOTAL ISSUES FROM REPORT FILES
+            // Count total issues from all security scan reports
             let totalIssues = 0;
+            const issueCounts = {};
             
             try {
-              if (fs.existsSync('sonar_issues.json')) {
-                const sonar = JSON.parse(fs.readFileSync('sonar_issues.json', 'utf8'));
-                totalIssues += sonar.issues?.length || 0;
-              }
-              
-              if (fs.existsSync('bandit-report.json')) {
-                const bandit = JSON.parse(fs.readFileSync('bandit-report.json', 'utf8'));
-                totalIssues += bandit.results?.length || 0;
-              }
-              
-              if (fs.existsSync('trivy-report.json')) {
-                const trivy = JSON.parse(fs.readFileSync('trivy-report.json', 'utf8'));
-                const trivyIssues = trivy.Results?.flatMap(r => r.Misconfigurations || []) || [];
-                totalIssues += trivyIssues.length;
-              }
-              
-              if (fs.existsSync('hadolint-report.json')) {
-                const hadolint = JSON.parse(fs.readFileSync('hadolint-report.json', 'utf8'));
-                totalIssues += Array.isArray(hadolint) ? hadolint.length : 0;
-              }
-              
+              // Count Checkov issues
               if (fs.existsSync('Terraform/checkov-report.json')) {
-                const checkov = JSON.parse(fs.readFileSync('Terraform/checkov-report.json', 'utf8'));
-                totalIssues += checkov.results?.failed_checks?.length || 0;
-              }
-            } catch (err) {
-              console.warn('Error counting issues:', err.message);
-            }
-            
-            console.log(`🔢 Total issues found: ${totalIssues}`);
-            
-            let finalBody = body;
-            let truncated = false;
-            
-            // Extract S3 URL from report if available
-            const s3UrlMatch = body.match(/\[View in S3\]\((https?:\/\/[^\)]+)\)/);
-            const s3Url = s3UrlMatch ? s3UrlMatch[1] : (process.env.S3_REPORT_URL || '');
-            
-            // ✅ CHECK ISSUE COUNT FIRST (100 threshold)
-            if (totalIssues > MAX_ISSUES) {
-              console.log(`⚠️ Issue count (${totalIssues}) exceeds threshold (${MAX_ISSUES}). Truncating...`);
-              truncated = true;
-              
-              // Extract only summary section
-              const summaryEnd = body.indexOf('---');
-              let summary = '';
-              
-              if (summaryEnd !== -1) {
-                summary = body.substring(0, summaryEnd).trim();
+                const checkovData = JSON.parse(fs.readFileSync('Terraform/checkov-report.json', 'utf8'));
+                const checkovFailed = checkovData.results?.failed_checks?.length || 0;
+                issueCounts.checkov = checkovFailed;
+                totalIssues += checkovFailed;
               } else {
-                // Fallback: take first 1000 chars
-                summary = body.substring(0, 1000).trim();
+                issueCounts.checkov = 0;
               }
               
-              // Build truncation notice with S3 link
-              const truncationNotice = `
-            
-            ---
-            
-            ## ⚠️ Report Truncated
-            
-            **This report contains ${totalIssues} security issues (threshold: ${MAX_ISSUES}).**
-            
-            To keep the PR comment readable, detailed findings have been stored in S3.
-            
-            ${s3Url ? `📥 **[Download Full Detailed Report from S3](${s3Url})**` : '📥 **View full report in workflow artifacts**'}
-            
-            The full report includes:
-            - Complete issue descriptions with code context
-            - File paths and line numbers for each finding
-            - Severity levels and remediation guidance
-            - Direct links to affected code
-            
-            ---
-            `;
+              // Count SonarQube issues
+              if (fs.existsSync('sonar_issues.json')) {
+                const sonarData = JSON.parse(fs.readFileSync('sonar_issues.json', 'utf8'));
+                const sonarFailed = sonarData.issues?.length || 0;
+                issueCounts.sonar = sonarFailed;
+                totalIssues += sonarFailed;
+              } else {
+                issueCounts.sonar = 0;
+              }
               
-              finalBody = summary + truncationNotice;
-              console.log(`✅ Truncated to ${finalBody.length} chars (saved ${body.length - finalBody.length} chars)`);
+              // Count Bandit issues
+              if (fs.existsSync('bandit-report.json')) {
+                const banditData = JSON.parse(fs.readFileSync('bandit-report.json', 'utf8'));
+                const banditFailed = banditData.results?.length || 0;
+                issueCounts.bandit = banditFailed;
+                totalIssues += banditFailed;
+              } else {
+                issueCounts.bandit = 0;
+              }
+              
+              // Count Trivy issues (HIGH and CRITICAL only)
+              if (fs.existsSync('trivy-report.json')) {
+                const trivyData = JSON.parse(fs.readFileSync('trivy-report.json', 'utf8'));
+                const trivyIssues = (trivyData.Results || []).flatMap(r => 
+                  (r.Misconfigurations || []).filter(m => 
+                    m.Severity === 'HIGH' || m.Severity === 'CRITICAL'
+                  )
+                );
+                issueCounts.trivy = trivyIssues.length;
+                totalIssues += trivyIssues.length;
+              } else {
+                issueCounts.trivy = 0;
+              }
+              
+              // Count Hadolint issues
+              if (fs.existsSync('hadolint-report.json')) {
+                const hadolintData = JSON.parse(fs.readFileSync('hadolint-report.json', 'utf8'));
+                const hadolintFailed = Array.isArray(hadolintData) ? hadolintData.length : 0;
+                issueCounts.hadolint = hadolintFailed;
+                totalIssues += hadolintFailed;
+              } else {
+                issueCounts.hadolint = 0;
+              }
+              
+              console.log(`📊 Total issues found: ${totalIssues} (Checkov: ${issueCounts.checkov}, SonarQube: ${issueCounts.sonar}, Bandit: ${issueCounts.bandit}, Trivy: ${issueCounts.trivy}, Hadolint: ${issueCounts.hadolint})`);
+            } catch (err) {
+              console.warn(`⚠️  Error counting issues: ${err.message}`);
             }
             
-            // ✅ THEN CHECK CHARACTER LIMIT (safety net)
-            const markerLength = marker.length + 1;
-            if ((finalBody.length + markerLength) > GITHUB_COMMENT_LIMIT) {
-              console.log(`⚠️ Still exceeds character limit (${finalBody.length} > ${GITHUB_COMMENT_LIMIT}). Final truncation...`);
+            // Truncate if total issues exceed 100
+            const MAX_ISSUES = 100;
+            let finalReportBody = reportBody;
+            let needsTruncation = false;
+            
+            if (totalIssues > MAX_ISSUES) {
+              console.log(`⚠️  Total issues (${totalIssues}) exceed limit (${MAX_ISSUES}), truncating...`);
+              needsTruncation = true;
               
-              // Emergency truncation
-              const summaryEnd = finalBody.indexOf('---');
-              let summary = summaryEnd !== -1 ? finalBody.substring(0, summaryEnd) : finalBody.substring(0, 2000);
+              // Find the end of the summary section (after the first "---" separator following stats)
+              const summaryEndMarker = '---\n\n';
+              const summaryEndIndex = reportBody.indexOf(summaryEndMarker);
               
-              const emergencyNotice = `\n\n---\n\n⚠️ **Report too large to display.** ${s3Url ? `[Download from S3](${s3Url})` : 'View in workflow artifacts'}`;
-              finalBody = summary + emergencyNotice;
-              
-              console.log(`✅ Emergency truncation complete: ${finalBody.length} chars`);
+              if (summaryEndIndex > 0) {
+                // Extract summary section (everything up to and including the first separator)
+                let summarySection = reportBody.substring(0, summaryEndIndex + summaryEndMarker.length);
+                
+                // Find section boundaries
+                const checkovSectionStart = reportBody.indexOf('## :cloud: Checkov Terraform Scan Detailed Report');
+                const sonarSectionStart = reportBody.indexOf('## :snake: SonarQube Detailed Report');
+                const banditSectionStart = reportBody.indexOf('## :snake: Bandit Detailed Report');
+                const hadolintSectionStart = reportBody.indexOf('## 🐋 Hadolint Dockerfile Scan Detailed Report');
+                const trivySectionStart = reportBody.indexOf('## 🐳 Trivy Dockerfile Scan Detailed Report');
+                
+                // Build truncated body starting with summary
+                let truncatedBody = summarySection;
+                
+                // Add Checkov section if it exists
+                if (checkovSectionStart > summaryEndIndex) {
+                  const checkovEnd = sonarSectionStart > checkovSectionStart ? sonarSectionStart : 
+                                    (banditSectionStart > checkovSectionStart ? banditSectionStart : 
+                                    (hadolintSectionStart > checkovSectionStart ? hadolintSectionStart : 
+                                    (trivySectionStart > checkovSectionStart ? trivySectionStart : reportBody.length)));
+                  if (checkovEnd > checkovSectionStart) {
+                    truncatedBody += reportBody.substring(checkovSectionStart, checkovEnd);
+                  }
+                }
+                
+                // Add SonarQube section if it exists
+                if (sonarSectionStart > summaryEndIndex) {
+                  const sonarEnd = banditSectionStart > sonarSectionStart ? banditSectionStart : 
+                                  (hadolintSectionStart > sonarSectionStart ? hadolintSectionStart : 
+                                  (trivySectionStart > sonarSectionStart ? trivySectionStart : reportBody.length));
+                  if (sonarEnd > sonarSectionStart) {
+                    truncatedBody += reportBody.substring(sonarSectionStart, sonarEnd);
+                  }
+                }
+                
+                // Helper function to extract first N issues from a section
+                const extractFirstIssues = (sectionText, maxIssues = 5) => {
+                  if (!sectionText) return '';
+                  
+                  // Find the section header (starts with ##)
+                  const headerMatch = sectionText.match(/^(##[^\n]+\n\n)/);
+                  if (!headerMatch) return sectionText;
+                  
+                  const header = headerMatch[1];
+                  const content = sectionText.substring(header.length);
+                  
+                  // Split by "\n---" pattern (each issue ends with newline + ---)
+                  // This matches the format: issue content\n---
+                  const issueParts = content.split(/\n---/);
+                  
+                  // Filter out empty parts and count issues
+                  // Note: The last element might be empty or incomplete, so we filter
+                  const validIssues = issueParts.filter(part => part.trim().length > 0);
+                  const totalIssues = validIssues.length;
+                  
+                  if (totalIssues <= maxIssues) {
+                    return sectionText; // Return full section if it has fewer issues than limit
+                  }
+                  
+                  // Extract first N issues and reconstruct with separators
+                  const firstIssues = validIssues.slice(0, maxIssues);
+                  const truncatedContent = firstIssues.map(issue => issue.trim()).join('\n---') + '\n---';
+                  
+                  // Add notice about remaining issues
+                  const remainingCount = totalIssues - maxIssues;
+                  const notice = `\n\n⚠️ *Showing first ${maxIssues} of ${totalIssues} issues. Check workflow artifacts for the complete report.*\n`;
+                  
+                  return header + truncatedContent + notice;
+                };
+                
+                // Add Bandit section with limited issues (first 5)
+                if (banditSectionStart > summaryEndIndex) {
+                  const banditEnd = hadolintSectionStart > banditSectionStart ? hadolintSectionStart : 
+                                   (trivySectionStart > banditSectionStart ? trivySectionStart : reportBody.length);
+                  if (banditEnd > banditSectionStart) {
+                    const banditSection = reportBody.substring(banditSectionStart, banditEnd);
+                    truncatedBody += extractFirstIssues(banditSection, 5);
+                  }
+                }
+                
+                // Add Hadolint section with limited issues (first 5)
+                if (hadolintSectionStart > summaryEndIndex) {
+                  const hadolintEnd = trivySectionStart > hadolintSectionStart ? trivySectionStart : reportBody.length;
+                  if (hadolintEnd > hadolintSectionStart) {
+                    const hadolintSection = reportBody.substring(hadolintSectionStart, hadolintEnd);
+                    truncatedBody += extractFirstIssues(hadolintSection, 5);
+                  }
+                }
+                
+                // Add Trivy section with limited issues (first 5)
+                if (trivySectionStart > summaryEndIndex) {
+                  const trivyEnd = reportBody.length;
+                  if (trivyEnd > trivySectionStart) {
+                    const trivySection = reportBody.substring(trivySectionStart, trivyEnd);
+                    truncatedBody += extractFirstIssues(trivySection, 5);
+                  }
+                }
+                
+                finalReportBody = truncatedBody;
+                
+                // Build truncation notice
+                const s3LinkText = s3ReportUrl 
+                  ? `- Access the full report from S3: [View Full Report](${s3ReportUrl})`
+                  : '- Check the workflow artifacts for the complete \`report.md\` file';
+                
+                const truncationNotice = [
+                  '---',
+                  '',
+                  '## 📋 Report Truncated',
+                  '',
+                  '⚠️ **This report has been truncated because it contains ' + totalIssues + ' issues (limit: ' + MAX_ISSUES + ' issues).**',
+                  '',
+                  'To keep the report manageable, only the first **5 issues** are shown for **Bandit** (' + issueCounts.bandit + ' total), **Trivy** (' + issueCounts.trivy + ' total), and **Hadolint** (' + issueCounts.hadolint + ' total). Full details for **Checkov** (' + issueCounts.checkov + ' issues) and **SonarQube** (' + issueCounts.sonar + ' issues) are included.',
+                  '',
+                  '**To view the full report:**',
+                  s3LinkText,
+                  '- Check the workflow artifacts for the complete `report.md` file',
+                  '',
+                  '*Issue breakdown: Checkov: ' + issueCounts.checkov + ', SonarQube: ' + issueCounts.sonar + ', Bandit: ' + issueCounts.bandit + ', Trivy: ' + issueCounts.trivy + ', Hadolint: ' + issueCounts.hadolint + '*'
+                ].join('\n');
+                
+                finalReportBody = finalReportBody + truncationNotice;
+                
+                console.log(`✅ Truncated report (${totalIssues} issues > ${MAX_ISSUES} limit)`);
+              } else {
+                // Fallback: keep only summary section
+                const summaryEndMarkerAlt = '---';
+                const summaryEndIndexAlt = reportBody.indexOf(summaryEndMarkerAlt);
+                if (summaryEndIndexAlt > 0) {
+                  finalReportBody = reportBody.substring(0, summaryEndIndexAlt + summaryEndMarkerAlt.length);
+                }
+                const fallbackS3Link = s3ReportUrl ? `\n\n**View full report:** [S3 Report](${s3ReportUrl})` : '';
+                finalReportBody += `\n\n---\n\n⚠️ **Report truncated due to high issue count (${totalIssues} issues).**${fallbackS3Link}\n\nCheck workflow artifacts for full report.`;
+                console.log('⚠️  Could not find summary end marker, using fallback truncation');
+              }
+            } else {
+              console.log(`✅ Total issues (${totalIssues}) are within limit (${MAX_ISSUES})`);
             }
             
-            const commentBody = marker + '\n' + finalBody;
+            // Build final comment body
+            let finalCommentBody = `${marker}\n${finalReportBody}`;
             
-            // Post or update comment
+            // Final validation - ensure we're under GitHub API character limit (safety check)
+            const GITHUB_LIMIT = 65536;
+            if (finalCommentBody.length > GITHUB_LIMIT) {
+              console.error(`❌ Error: Comment body still exceeds GitHub API limit (${finalCommentBody.length} > ${GITHUB_LIMIT})`);
+              // Emergency truncation - minimal message only
+              const emergencyS3Link = s3ReportUrl ? `\n\n**View full report:** [S3 Report](${s3ReportUrl})` : '';
+              finalCommentBody = `${marker}\n# Security Summary\n\n⚠️ **Report too large to display (${reportBody.length} characters, ${totalIssues} issues).**${emergencyS3Link}\n\nPlease check workflow artifacts for the complete \`report.md\` file.\n\n*GitHub comment limit: 65,536 characters*`;
+              console.log(`⚠️  Using emergency truncation, final length: ${finalCommentBody.length}`);
+            }
+
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
 
             const sleep = ms => new Promise(r => setTimeout(r, ms));
+
             const postWithRetry = async (fn, description) => {
               let wait = 2000;
               for (let attempt = 1; attempt <= 6; attempt++) {
                 try {
                   return await fn();
                 } catch (err) {
-                  const msg = err?.message || String(err);
+                  const msg = err && err.message ? err.message : String(err);
                   const isSecondary = msg.toLowerCase().includes('secondary rate limit');
                   console.log(`Attempt ${attempt} for ${description} failed: ${msg}`);
                   
@@ -1216,39 +1020,44 @@ jobs:
                   wait = Math.min(wait * 2, 60000);
                 }
               }
+              return undefined;
             };
 
+            // List existing comments to find if we already posted a summary
             console.log('Checking for existing security scan summary comment...');
-            const { data: comments } = await github.rest.issues.listComments({
+            const { data: existingComments } = await github.rest.issues.listComments({
               owner,
               repo,
               issue_number,
             });
 
-            const existing = comments.find(c => c.body && c.body.includes(marker));
+            const existingComment = existingComments.find(comment => 
+              comment.body && comment.body.includes(marker)
+            );
 
-            if (existing) {
-              console.log(`Updating existing comment ID: ${existing.id}`);
+            if (existingComment) {
+              console.log(`Found existing comment (ID: ${existingComment.id}), updating...`);
               await postWithRetry(
                 () => github.rest.issues.updateComment({
                   owner,
                   repo,
-                  comment_id: existing.id,
-                  body: commentBody,
+                  comment_id: existingComment.id,
+                  body: finalCommentBody,
                 }),
-                'update security scan summary comment'
+                'updateComment for security scan summary',
               );
-              console.log('✅ Updated security scan summary comment');
+              console.log('✅ Successfully updated existing security scan summary comment');
             } else {
-              console.log('Creating new security scan summary comment');
+              console.log('No existing comment found, creating new one...');
               await postWithRetry(
                 () => github.rest.issues.createComment({
                   owner,
                   repo,
                   issue_number,
-                  body: commentBody,
+                  body: finalCommentBody,
                 }),
-                'create security scan summary comment'
+                'createComment for security scan summary',
               );
-              console.log('✅ Created security scan summary comment');
+              console.log('✅ Successfully created new security scan summary comment');
             }
+            return;
