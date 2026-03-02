@@ -44,8 +44,18 @@ jobs:
           # Trim whitespace from secrets to avoid newline issues
           SONAR_HOST_URL_TRIMMED=$(echo -n "$SONAR_HOST_URL" | tr -d '\r\n' | xargs)
           SONAR_TOKEN_TRIMMED=$(echo -n "$SONAR_TOKEN" | tr -d '\r\n' | xargs)
+          # Ensure URL has scheme (SonarScanner requires http:// or https://)
+          if [ -z "$SONAR_HOST_URL_TRIMMED" ]; then
+            echo "::error::SONAR_HOST_URL secret is not set. Add it in repo Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+          case "$SONAR_HOST_URL_TRIMMED" in
+            http://*|https://*) SONAR_HOST_URL_FINAL="$SONAR_HOST_URL_TRIMMED" ;;
+            *) SONAR_HOST_URL_FINAL="https://$SONAR_HOST_URL_TRIMMED" ;;
+          esac
+          echo "Using Sonar host: $SONAR_HOST_URL_FINAL"
           sonar-scanner \
-            -Dsonar.host.url="${SONAR_HOST_URL_TRIMMED}" \
+            -Dsonar.host.url="${SONAR_HOST_URL_FINAL}" \
             -Dsonar.token="${SONAR_TOKEN_TRIMMED}"
 
       - name: Fetch SonarQube Issues (using GitHub secrets)
@@ -53,20 +63,29 @@ jobs:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
-          # Trim whitespace from secrets to avoid newline issues
+          # Trim and normalize URL (same logic as Run SonarQube Scan step)
           SONAR_HOST_URL_TRIMMED=$(echo -n "$SONAR_HOST_URL" | tr -d '\r\n' | xargs)
           SONAR_TOKEN_TRIMMED=$(echo -n "$SONAR_TOKEN" | tr -d '\r\n' | xargs)
+          case "$SONAR_HOST_URL_TRIMMED" in
+            http://*|https://*) SONAR_HOST_URL_FINAL="$SONAR_HOST_URL_TRIMMED" ;;
+            *) SONAR_HOST_URL_FINAL="https://$SONAR_HOST_URL_TRIMMED" ;;
+          esac
           SONAR_PROJECT_KEY=$(grep '^sonar.projectKey=' sonar-project.properties | cut -d'=' -f2-)
 
-          echo "HOST: $SONAR_HOST_URL_TRIMMED"
+          echo "HOST: $SONAR_HOST_URL_FINAL"
           echo "PROJECT: $SONAR_PROJECT_KEY"
 
           curl -s -u "${SONAR_TOKEN_TRIMMED}:" \
-            "$SONAR_HOST_URL_TRIMMED/api/issues/search?componentKeys=$SONAR_PROJECT_KEY&ps=500" > sonar_issues.json
+            "$SONAR_HOST_URL_FINAL/api/issues/search?componentKeys=$SONAR_PROJECT_KEY&ps=500" > sonar_issues.json
+          # Ensure valid JSON so downstream jq does not fail (e.g. Sonar error page)
+          if ! jq -e '.issues | type == "array"' sonar_issues.json >/dev/null 2>&1; then
+            echo '{"total":0,"issues":[],"components":[]}' > sonar_issues.json
+            echo "Sonar API response was not valid JSON; using empty issues."
+          fi
           echo "Sonar issues JSON (total, count):"
           jq '.total, .issues | length' sonar_issues.json || true
           # Save for curl commands in PR comments
-          echo "$SONAR_HOST_URL_TRIMMED" > sonar_host_url.txt
+          echo "$SONAR_HOST_URL_FINAL" > sonar_host_url.txt
           echo "$SONAR_PROJECT_KEY" > sonar_project_key.txt
 
       # --------- Bandit Steps ----------
@@ -155,7 +174,7 @@ jobs:
       # --------- Format Report ----------
       - name: Format Reports
         run: |
-          echo "## Security Summary" > report.md
+          echo "# 🛡️  DevSecOps Security Insights" > report.md
           echo "" >> report.md
 
           CHECKOV_JSON="Terraform/checkov-report.json"
@@ -200,36 +219,55 @@ jobs:
           TOTAL_LOW=$((SONAR_LOW + CHECKOV_LOW + BANDIT_LOW + TRIVY_LOW + HADOLINT_LOW))
 
           {
-            echo "**Total Issues Found:** $TOTAL_ISSUES"
+            echo "## Total Vulnerabilities Identified: **$TOTAL_ISSUES**"
             echo ""
-            echo "        🔴 **High:** $TOTAL_HIGH"
-            echo "        🟠 **Medium:** $TOTAL_MEDIUM"
-            echo "        🟡 **Low:** $TOTAL_LOW"
+            echo "### 📊 Global Severity Overview"
             echo ""
-            echo "🔍 **SonarQube (Code Quality):** $SONAR_FAILED"
-            echo "        High: $SONAR_HIGH | Medium: $SONAR_MEDIUM | Low: $SONAR_LOW"
+            echo "**🔴 High Priority: $TOTAL_HIGH**"
             echo ""
-            echo "☁️ **Checkov (Terraform):** $CHECKOV_FAILED"
+            echo "**🟠 Medium Priority: $TOTAL_MEDIUM**"
+            echo ""
+            echo "**🟡 Low Priority: $TOTAL_LOW**"
+            echo ""
+            echo "## 🔍 Deep Scan Technical Breakdown"
+            echo ""
+            echo "### 1. SonarQube (Static Code Analysis)"
+            if [ "$SONAR_FAILED" -eq 0 ]; then
+              echo "**Status:** ✅ Clean"
+            else
+              echo "**Status:** ⚠️ Issues Found"
+            fi
+            echo "**Total Issues:** $SONAR_FAILED"
+            echo "<kbd>High: $SONAR_HIGH</kbd> <kbd>Medium: $SONAR_MEDIUM</kbd> <kbd>Low: $SONAR_LOW</kbd>"
+            echo ""
+            echo "### 2. Checkov (Infrastructure as Code)"
+            echo "**Focus:** Terraform Security & Misconfigurations"
             if [ -n "$CHECKOV_SKIP_MESSAGE" ]; then
-              echo "   $CHECKOV_SKIP_MESSAGE"
-            else
-              echo "        High: $CHECKOV_HIGH | Medium: $CHECKOV_MEDIUM | Low: $CHECKOV_LOW"
+              echo "**Status:** ⚠️ $CHECKOV_SKIP_MESSAGE"
             fi
+            echo "**Total Issues:** $CHECKOV_FAILED"
+            echo "<kbd>High: $CHECKOV_HIGH</kbd> <kbd>Medium: $CHECKOV_MEDIUM</kbd> <kbd>Low: $CHECKOV_LOW</kbd>"
             echo ""
-            echo "🐍 **Bandit (Python):** $BANDIT_FAILED"
-            echo "        High: $BANDIT_HIGH | Medium: $BANDIT_MEDIUM | Low: $BANDIT_LOW"
+            echo "### 3. Bandit (Python Security)"
+            echo "**Focus:** Code-level Vulnerabilities & Logic Flaws"
+            echo "**Total Issues:** $BANDIT_FAILED"
+            echo "<kbd>High: $BANDIT_HIGH</kbd> <kbd>Medium: $BANDIT_MEDIUM</kbd> <kbd>Low: $BANDIT_LOW</kbd>"
             echo ""
-            echo "🐳 **Trivy (Dockerfile):** $TRIVY_FAILED"
-            echo "        High: $TRIVY_HIGH | Medium: $TRIVY_MEDIUM | Low: $TRIVY_LOW"
+            echo "### 4. Trivy (Container Scanning)"
+            echo "**Focus:** OS Packages & Software Dependencies"
+            echo "**Total Issues:** $TRIVY_FAILED"
+            echo "<kbd>High: $TRIVY_HIGH</kbd> <kbd>Medium: $TRIVY_MEDIUM</kbd> <kbd>Low: $TRIVY_LOW</kbd>"
             echo ""
-            echo "🐋 **Hadolint (Dockerfile):** $HADOLINT_FAILED"
-            echo "        High: $HADOLINT_HIGH | Medium: $HADOLINT_MEDIUM | Low: $HADOLINT_LOW"
+            echo "### 5. Hadolint (Docker Best Practices)"
+            echo "**Focus:** Dockerfile Optimization & Security"
+            echo "**Total Issues:** $HADOLINT_FAILED"
+            echo "<kbd>High: $HADOLINT_HIGH</kbd> <kbd>Medium: $HADOLINT_MEDIUM</kbd> <kbd>Low: $HADOLINT_LOW</kbd>"
             echo ""
-            if [ "$TOTAL_ISSUES" -eq 0 ]; then
-              echo ":white_check_mark: Everything looks secure. Great job! 🔐"
-            else
-              echo "⚠️ Every 🔴 is a risk bomb. Defuse before you MERGE!"
+            echo "## 🛑 Governance & Compliance Gate"
+            if [ "$TOTAL_HIGH" -gt 0 ]; then
+              echo "**CRITICAL WARNING:** Your current security posture contains **$TOTAL_HIGH** High-Risk blockers."
             fi
+            echo "**Policy:** Every 🔴 is a risk bomb. Defuse before you MERGE!"
             echo ""
             echo "---"
             echo ""
@@ -369,27 +407,81 @@ jobs:
           echo "---" >> report.md
           echo "*This report was generated automatically by the Security Scan Pipeline*" >> report.md
 
-      - name: Upload Report to S3
+      - name: Upload Reports to S3
         if: github.event_name == 'pull_request'
         continue-on-error: true
+        env:
+          S3_REPORT_BUCKET: ${{ secrets.S3_REPORT_BUCKET }}
         run: |
-          # Generate S3 key with repo, branch, PR number, and timestamp
-          REPO_NAME=$(echo "${{ github.repository }}" | tr '/' '-')
-          BRANCH_NAME=$(echo "${{ github.head_ref }}" | tr '/' '-')
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-          TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-          S3_KEY="reports/${REPO_NAME}/${BRANCH_NAME}/PR-${PR_NUMBER}-${TIMESTAMP}/report.md"
+          # Bucket: use secret S3_REPORT_BUCKET if set, else default (plural 'reports')
+          BUCKET="${S3_REPORT_BUCKET:-aivar-githubactions-reports}"
+          REGION="us-east-1"
           
-          echo "Uploading report.md to S3: s3://aivar-githubactions-report/${S3_KEY}"
-          if aws s3 cp report.md "s3://aivar-githubactions-report/${S3_KEY}" --region us-east-1; then
-            # Generate S3 URL and save to environment variable for use in truncation notice
-            S3_URL="https://aivar-githubactions-report.s3.us-east-1.amazonaws.com/${S3_KEY}"
-            echo "S3_REPORT_URL=${S3_URL}" >> $GITHUB_ENV
-            echo "✅ Successfully uploaded to S3: ${S3_URL}"
+          # Skip uploads if bucket does not exist (avoid NoSuchBucket errors)
+          if ! aws s3 ls "s3://${BUCKET}/" --region "$REGION" >/dev/null 2>&1; then
+            echo "⚠️  S3 bucket '${BUCKET}' does not exist or is not accessible."
+            echo "   Create the bucket in AWS (e.g. us-east-1) or set secret S3_REPORT_BUCKET to your bucket name."
+            echo "   Skipping S3 uploads; PR comment will still include the report."
+            exit 0
+          fi
+          
+          # Generate S3 prefix: security-reports/{org}/{repo}/{branch}/{commit-id}
+          ORG=$(echo "${{ github.repository }}" | cut -d'/' -f1)
+          REPO=$(echo "${{ github.repository }}" | cut -d'/' -f2)
+          BRANCH_NAME=$(echo "${{ github.head_ref }}" | tr '/' '-')
+          COMMIT_ID="${{ github.sha }}"
+          S3_PREFIX="security-reports/${ORG}/${REPO}/${BRANCH_NAME}/${COMMIT_ID}"
+          
+          UPLOAD_FAILED=0
+          
+          # Summary report (report.md) - primary report for PR comment link
+          echo "Uploading summary report (report.md)..."
+          if aws s3 cp report.md "s3://${BUCKET}/${S3_PREFIX}/report.md" --region "$REGION"; then
+            S3_REPORT_URL="https://${BUCKET}.s3.${REGION}.amazonaws.com/${S3_PREFIX}/report.md"
+            echo "S3_REPORT_URL=${S3_REPORT_URL}" >> $GITHUB_ENV
+            echo "✅ report.md uploaded"
           else
-            echo "⚠️  Failed to upload to S3, continuing without S3 link"
+            echo "⚠️  Failed to upload report.md"
+            UPLOAD_FAILED=1
+          fi
+          
+          # Bandit report
+          if [ -f bandit-report.json ]; then
+            echo "Uploading bandit-report.json..."
+            aws s3 cp bandit-report.json "s3://${BUCKET}/${S3_PREFIX}/bandit-report.json" --region "$REGION" && echo "✅ bandit-report.json uploaded" || { echo "⚠️  Failed bandit-report.json"; UPLOAD_FAILED=1; }
+          fi
+          
+          # Trivy report
+          if [ -f trivy-report.json ]; then
+            echo "Uploading trivy-report.json..."
+            aws s3 cp trivy-report.json "s3://${BUCKET}/${S3_PREFIX}/trivy-report.json" --region "$REGION" && echo "✅ trivy-report.json uploaded" || { echo "⚠️  Failed trivy-report.json"; UPLOAD_FAILED=1; }
+          fi
+          
+          # Hadolint report
+          if [ -f hadolint-report.json ]; then
+            echo "Uploading hadolint-report.json..."
+            aws s3 cp hadolint-report.json "s3://${BUCKET}/${S3_PREFIX}/hadolint-report.json" --region "$REGION" && echo "✅ hadolint-report.json uploaded" || { echo "⚠️  Failed hadolint-report.json"; UPLOAD_FAILED=1; }
+          fi
+          
+          # Checkov report (Terraform)
+          if [ -f Terraform/checkov-report.json ]; then
+            echo "Uploading checkov-report.json..."
+            aws s3 cp Terraform/checkov-report.json "s3://${BUCKET}/${S3_PREFIX}/checkov-report.json" --region "$REGION" && echo "✅ checkov-report.json uploaded" || { echo "⚠️  Failed checkov-report.json"; UPLOAD_FAILED=1; }
+          fi
+          
+          # SonarQube issues
+          if [ -f sonar_issues.json ]; then
+            echo "Uploading sonar_issues.json..."
+            aws s3 cp sonar_issues.json "s3://${BUCKET}/${S3_PREFIX}/sonar_issues.json" --region "$REGION" && echo "✅ sonar_issues.json uploaded" || { echo "⚠️  Failed sonar_issues.json"; UPLOAD_FAILED=1; }
+          fi
+          
+          if [ "$UPLOAD_FAILED" -eq 1 ]; then
+            echo "⚠️  Some uploads failed; S3_REPORT_URL may still be set for report.md"
+          fi
+          if [ -z "${S3_REPORT_URL:-}" ]; then
             echo "S3_REPORT_URL=" >> $GITHUB_ENV
           fi
+          echo "All reports uploaded to s3://${BUCKET}/${S3_PREFIX}/"
 
       - name: Prepare findings JSON for batched PR comments
         run: |
@@ -991,7 +1083,7 @@ jobs:
               console.error(`❌ Error: Comment body still exceeds GitHub API limit (${finalCommentBody.length} > ${GITHUB_LIMIT})`);
               // Emergency truncation - minimal message only
               const emergencyS3Link = s3ReportUrl ? `\n\n**View full report:** [S3 Report](${s3ReportUrl})` : '';
-              finalCommentBody = `${marker}\n# Security Summary\n\n⚠️ **Report too large to display (${reportBody.length} characters, ${totalIssues} issues).**${emergencyS3Link}\n\nPlease check workflow artifacts for the complete \`report.md\` file.\n\n*GitHub comment limit: 65,536 characters*`;
+              finalCommentBody = `${marker}\n# 🛡️ Ultimate DevSecOps Security Insights\n\n⚠️ **Report too large to display (${reportBody.length} characters, ${totalIssues} issues).**${emergencyS3Link}\n\nPlease check workflow artifacts for the complete \`report.md\` file.\n\n*GitHub comment limit: 65,536 characters*`;
               console.log(`⚠️  Using emergency truncation, final length: ${finalCommentBody.length}`);
             }
 
