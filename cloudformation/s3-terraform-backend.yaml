@@ -1,0 +1,88 @@
+# Deploy (example):
+#   aws cloudformation deploy \
+#     --region ap-south-1 \
+#     --stack-name wanee-terraform-state-s3 \
+#     --template-file cloudformation/s3-terraform-backend.yaml \
+#     --parameter-overrides StateBucketName=wanee-mumbai-terraform-state
+#
+# Bucket name must be globally unique in S3.
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: S3 bucket for Terraform remote state (standalone stack).
+
+Parameters:
+  StateBucketName:
+    Type: String
+    Default: wanee-mumbai-terraform-state
+    Description: Globally unique bucket name for Terraform state files.
+
+  EnableVersioning:
+    Type: String
+    Default: 'true'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Enable S3 versioning on the state bucket (recommended).
+
+Resources:
+  TerraformStateBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref StateBucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Project
+          Value: wanee
+        - Key: ManagedBy
+          Value: cloudformation
+        - Key: Purpose
+          Value: terraform-remote-state
+
+  TerraformStateBucketVersioning:
+    Type: AWS::S3::BucketVersioning
+    Properties:
+      Bucket: !Ref TerraformStateBucket
+      VersioningConfiguration:
+        Status: !If [VersioningEnabled, Enabled, Suspended]
+
+  TerraformStateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TerraformStateBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt TerraformStateBucket.Arn
+              - !Sub '${TerraformStateBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': false
+
+Conditions:
+  VersioningEnabled: !Equals [!Ref EnableVersioning, 'true']
+
+Outputs:
+  BucketName:
+    Description: S3 bucket name (use as backend bucket= in dev.conf).
+    Value: !Ref TerraformStateBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-BucketName'
+
+  BucketArn:
+    Description: S3 bucket ARN.
+    Value: !GetAtt TerraformStateBucket.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-BucketArn'

@@ -1,0 +1,54 @@
+# Deploy (example):
+#   aws cloudformation deploy \
+#     --region ap-south-1 \
+#     --stack-name wanee-terraform-state-locks \
+#     --template-file cloudformation/dynamodb-terraform-locks.yaml \
+#     --parameter-overrides LockTableName=wanee-terraform-lock
+#
+# Primary key must be LockID (String) — required by Terraform S3 backend.
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: DynamoDB table for Terraform S3 backend state locking (standalone stack).
+
+Parameters:
+  LockTableName:
+    Type: String
+    Default: wanee-terraform-lock
+    Description: DynamoDB table name referenced by dynamodb_table= in Terraform backend.
+
+Resources:
+  TerraformStateLockTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref LockTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: LockID
+          AttributeType: S
+      KeySchema:
+        - AttributeName: LockID
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Project
+          Value: wanee
+        - Key: ManagedBy
+          Value: cloudformation
+        - Key: Purpose
+          Value: terraform-state-lock
+
+Outputs:
+  TableName:
+    Description: DynamoDB table name (use as dynamodb_table= in dev.conf).
+    Value: !Ref TerraformStateLockTable
+    Export:
+      Name: !Sub '${AWS::StackName}-TableName'
+
+  TableArn:
+    Description: DynamoDB table ARN (for IAM policies).
+    Value: !GetAtt TerraformStateLockTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-TableArn'

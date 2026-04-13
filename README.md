@@ -1,49 +1,21 @@
-# Pre-Commit Security Template
+# Wanee.ai deployment
 
+Infrastructure and security tooling for Wanee on AWS (Terraform: VPC, EKS, LiveKit; CloudFormation for remote state bootstrap). See **[DEPLOYMENT.md](DEPLOYMENT.md)** for what gets provisioned and how to apply it.
 
-## 🚨 **IMPORTANT: MANDATORY FIRST STEP** 🚨
-
-### **AFTER CLONING THIS REPOSITORY, YOU MUST RUN:**
+## Mandatory first step after clone
 
 ```bash
 ./security/setup.sh
 ```
 
-**This step is REQUIRED before making any commits!**
+That script installs **pre-commit** and **detect-secrets**, wires **`.githooks/`** as `core.hooksPath`, and appends **local-only** patterns to **`.git/info/exclude`** so Terraform caches (for example `**/.terraform/`) and sensitive `*.auto.tfvars` files are not committed. There is **no committed `.gitignore`** in this repository; run the setup script (or maintain your own global excludes) so `git add .` stays safe.
 
----
+## Security scanning
 
-> **Note:** Feel free to customize this README file to match your project's needs after completing the setup.
-
----
-
-## About This Template
-
-This repository template provides automated secret detection for your code commits.
-
-## What the Setup Script Does
-
-Running `./security/setup.sh` will:
-- Install pre-commit hooks
-- Install detect-secrets
-- Configure git hooks
-- Generate secrets baseline
-
-## What It Protects Against
-
-Automatically scans your commits for:
-- AWS Keys
-- GitHub Tokens
-- API Keys (Stripe, SendGrid, etc.)
-- Private Keys
-- Passwords
-- High-entropy strings
-- And 27+ other secret types
-
-**If secrets are detected, the commit will be blocked.**
-
+- **Pre-commit**: configured in [`.pre-commit-config.yaml`](.pre-commit-config.yaml); baseline at [`security/.secrets.baseline`](security/.secrets.baseline).
+- **CI**: [`.github/workflows/security-scan.yml`](.github/workflows/security-scan.yml).
+- More detail: [`security/secret-scan-readme.md`](security/secret-scan-readme.md), [`SECURITY-PIPELINE.md`](SECURITY-PIPELINE.md).
 
 ## Support
 
-For any inquiries or problems, kindly contact the DevOps team.
-
+For infrastructure or access issues, contact the DevOps team.

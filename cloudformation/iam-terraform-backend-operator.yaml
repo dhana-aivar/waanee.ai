@@ -1,0 +1,106 @@
+# Deploy AFTER S3 and DynamoDB stacks (same region). Example:
+#   aws cloudformation deploy \
+#     --region ap-south-1 \
+#     --stack-name wanee-terraform-backend-operator \
+#     --template-file cloudformation/iam-terraform-backend-operator.yaml \
+#     --capabilities CAPABILITY_NAMED_IAM \
+#     --parameter-overrides \
+#       StateBucketName=wanee-mumbai-terraform-state \
+#       LockTableName=wanee-terraform-lock \
+#       OperatorRoleName=TerraformBackendOperatorRole \
+#       TrustPrincipalArn=arn:aws:iam::YOUR_ACCOUNT_ID:user/YOUR_USERNAME
+#
+# TrustPrincipalArn: IAM user or role that may assume this operator role (e.g. CI role ARN).
+# For broad account-local use you can set TrustPrincipalArn to arn:aws:iam::ACCOUNT:root (least restrictive).
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: IAM role + inline policy for Terraform remote state (S3 + DynamoDB lock). Standalone stack.
+
+Parameters:
+  StateBucketName:
+    Type: String
+    Default: wanee-mumbai-terraform-state
+
+  LockTableName:
+    Type: String
+    Default: wanee-terraform-lock
+
+  OperatorRoleName:
+    Type: String
+    Default: TerraformBackendOperatorRole
+    Description: Name of the IAM role created for running Terraform against the state bucket.
+
+  TrustPrincipalArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional. Principal allowed to sts:AssumeRole (user/role ARN). Leave empty to trust
+      arn:aws:iam::THIS_ACCOUNT:root (broader — tighten for production).
+
+Conditions:
+  TrustPrincipalProvided: !Not [!Equals [!Ref TrustPrincipalArn, '']]
+
+Resources:
+  TerraformBackendOperatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref OperatorRoleName
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !If
+                - TrustPrincipalProvided
+                - !Ref TrustPrincipalArn
+                - !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: TerraformRemoteStateAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: S3ListStateBucket
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:GetBucketVersioning
+                  - s3:PutBucketVersioning
+                  - s3:GetEncryptionConfiguration
+                  - s3:PutEncryptionConfiguration
+                Resource: !Sub 'arn:aws:s3:::${StateBucketName}'
+              - Sid: S3ObjectState
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub 'arn:aws:s3:::${StateBucketName}/*'
+              - Sid: DynamoDbLocks
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:DescribeTable
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${LockTableName}'
+      Tags:
+        - Key: Project
+          Value: wanee
+        - Key: ManagedBy
+          Value: cloudformation
+        - Key: Purpose
+          Value: terraform-backend-operator
+
+Outputs:
+  OperatorRoleArn:
+    Description: >-
+      Assume this role before terraform init/apply (e.g. aws sts assume-role), or attach the
+      same policy pattern to your CI role.
+    Value: !GetAtt TerraformBackendOperatorRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-OperatorRoleArn'
+
+  OperatorRoleName:
+    Description: IAM role name.
+    Value: !Ref TerraformBackendOperatorRole

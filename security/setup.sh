@@ -2,6 +2,40 @@
 set -e
 echo "Running repo setup for secret-scanning hooks..."
 
+# 1) Local-only git excludes (no committed .gitignore in this repo)
+#    Prevents Terraform caches, state files, and secret tfvars from being added by mistake.
+append_local_git_excludes() {
+  local exclude_file=".git/info/exclude"
+  if [ ! -f "$exclude_file" ]; then
+    return 0
+  fi
+  local marker="# wanee.ai-deployment: local excludes (security/setup.sh)"
+  if grep -qF "$marker" "$exclude_file" 2>/dev/null; then
+    return 0
+  fi
+  cat >>"$exclude_file" <<'EOF'
+
+# wanee.ai-deployment: local excludes (security/setup.sh)
+**/.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+*.tfplan
+*.auto.tfvars
+secrets.auto.tfvars
+EOF
+}
+
+if [ -d .git ]; then
+  append_local_git_excludes
+  echo "Updated .git/info/exclude with Terraform / local patterns (not committed)."
+fi
+
 # 2) install pre-commit (system-wide or user)
 if ! command -v pre-commit >/dev/null 2>&1; then
   echo "Installing pre-commit (pip)..."

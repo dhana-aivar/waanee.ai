@@ -15,7 +15,7 @@ if command -v pre-commit >/dev/null 2>&1; then
   # run only the pre-commit hooks for the staged files
   pre-commit run --hook-stage pre-commit --files "$@"
 else
-  echo "pre-commit not installed. Run: ./setup.sh"
+  echo "pre-commit not installed. Run: ./security/setup.sh"
   # Do not fail the commit here — let setup be the gate. If you prefer strict blocking,
   # exit 1 to abort commits until pre-commit is installed.
 fi

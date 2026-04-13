@@ -1,0 +1,46 @@
+livekit:
+  keys:
+    ${livekit_api_key}: ${livekit_api_secret}
+
+  redis:
+    address: livekit-redis-master.livekit.svc.cluster.local:6379
+    password: ${redis_password}
+
+  rtc:
+    port_range_start: 50000
+    port_range_end: 60000
+    use_external_ip: true
+    tcp_port: 7881
+
+  turn:
+    enabled: true
+    domain: ${turn_domain}
+    tls_port: 5349
+    udp_port: 3478
+    external_tls: true
+
+nodeSelector:
+  role: livekit
+
+tolerations:
+  - key: "livekit"
+    operator: "Equal"
+    value: "true"
+    effect: "NoSchedule"
+
+ingress:
+  enabled: true
+  annotations:
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443},{"HTTP":80}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: ${acm_cert_arn}
+    alb.ingress.kubernetes.io/healthcheck-path: /
+    alb.ingress.kubernetes.io/healthcheck-protocol: HTTP
+  hosts:
+    - host: ${livekit_domain}
+      paths:
+        - path: /
+          pathType: Prefix
